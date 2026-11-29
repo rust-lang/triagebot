@@ -306,8 +306,9 @@ pub(super) async fn handle_input(
                 }
 
                 if let Some(ref pin_message) = config.github_body_link_text {
+                    let needle = format!("[{pin_message}](");
                     let message = format!("[{pin_message}]({})", recipient.url(&ctx.zulip));
-                    if let Err(err) = pin_to_body(ctx, &event.issue, message).await {
+                    if let Err(err) = pin_to_body(ctx, &event.issue, &needle, message).await {
                         log::error!("failed to edit PR description: {err}");
                     }
                 }
