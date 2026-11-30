@@ -26,8 +26,8 @@ impl ZulipClient {
     pub fn new_from_env() -> Self {
         let instance_url =
             env::var("ZULIP_URL").unwrap_or("https://rust-lang.zulipchat.com".into());
-        let bot_email =
-            env::var("ZULIP_BOT_EMAIL").unwrap_or("triage-rust-lang-bot@zulipchat.com".into());
+        let bot_email = env::var("ZULIP_BOT_EMAIL")
+            .unwrap_or("triage-rust-lang-bot@rust-lang.zulipchat.com".into());
         Self::new(instance_url, bot_email)
     }
 
