@@ -11,6 +11,7 @@ use crate::{
         queries::dismiss_reviews::GitHubOpinionatedReviewState,
     },
     handlers::Context,
+    utils::UrlExt,
 };
 
 /// Key for the state in the database
@@ -236,13 +237,16 @@ If @{delegator} told you to merge after making some further change, then please 
     // cf. https://rust-lang.zulipchat.com/#narrow/channel/224082-triagebot/topic/delegate.20twice.20causes.20merge.20crash/near/608542234
     if let (Some(base), Some(head)) = (&issue_comment.issue.base, &issue_comment.issue.head) {
         use std::fmt::Write;
+        let link = ctx.host_url.with_segments(&[
+            "gh-changes-since",
+            issue_comment.repository.owner(),
+            issue_comment.repository.name(),
+            &issue_comment.issue.number.to_string(),
+            &format!("{}..{}", base.sha, head.sha),
+        ]);
         let _ = writeln!(
             comment_body,
-            "\n\n[View changes since this delegation](https://triagebot.infra.rust-lang.org/gh-changes-since/{org_repo}/{pr_num}/{base_sha}..{head_sha})",
-            org_repo = &issue_comment.repository.full_name,
-            pr_num = issue_comment.issue.number,
-            base_sha = &base.sha,
-            head_sha = &head.sha,
+            "\n\n[View changes since this delegation]({link})"
         );
     }
 
