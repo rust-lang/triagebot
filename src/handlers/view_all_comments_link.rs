@@ -75,7 +75,7 @@ async fn add_comments_link(ctx: &Context, issue: &Issue) -> anyhow::Result<()> {
             format!("<!-- homu-ignore:start -->\n{comments_link}\n<!-- homu-ignore:end -->");
     }
 
-    pin_to_body(ctx, issue, comments_link).await?;
+    pin_to_body(ctx, issue, "[View all comments](", comments_link).await?;
 
     Ok(())
 }

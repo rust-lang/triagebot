@@ -81,12 +81,13 @@ pub(crate) async fn is_issue_under_rfcbot_fcp(
     false
 }
 
-pub async fn pin_to_body(
+pub(crate) async fn pin_to_body(
     ctx: &Context,
     issue: &Issue,
+    needle: &str,
     message_to_pin: String,
 ) -> anyhow::Result<()> {
-    Ok(if !issue.body.contains(&message_to_pin) {
+    Ok(if !issue.body.contains(&needle) {
         // add comments link to the start of the body
         let new_body = format!("{message_to_pin}\n\n{}", issue.body);
 
