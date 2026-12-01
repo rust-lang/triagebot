@@ -12,7 +12,6 @@ use crate::github::queries::user_prs::PullRequestState;
 use crate::github::queries::user_prs::UserPullRequest;
 use crate::github::{self, PullRequestNumber, Repository};
 use crate::handlers::Context;
-use crate::handlers::docs_update::docs_update;
 use crate::handlers::goals;
 use crate::handlers::pr_tracking::{ReviewerWorkqueue, get_assigned_prs};
 use crate::interactions::ErrorComment;
@@ -269,7 +268,6 @@ async fn handle_command<'a>(
                 id,
             } => unlock_cmd(&ctx, gh_id, organization, repo, *id).await,
             ChatCommand::Work(cmd) => workqueue_commands(&ctx, gh_id, cmd).await,
-            ChatCommand::DocsUpdate => trigger_docs_update(&ctx.zulip, message_data),
             ChatCommand::GoalsPingOwners => goals_ping_owners(ctx.clone(), message_data, gh_id)
                 .await
                 .map(Some),
@@ -360,7 +358,6 @@ async fn handle_command<'a>(
                         .await
                         .map_err(|e| format_err!("Failed to await at this time: {e:?}"))
                 }
-                StreamCommand::DocsUpdate => trigger_docs_update(&ctx.zulip, message_data),
                 StreamCommand::Backport {
                     verb,
                     channel,
@@ -1184,8 +1181,7 @@ enum ImpersonationMode {
 /// Returns the impersonation mode of the command.
 fn get_cmd_impersonation_mode(cmd: &ChatCommand) -> ImpersonationMode {
     match cmd {
-        ChatCommand::DocsUpdate
-        | ChatCommand::GoalsPingOwners
+        ChatCommand::GoalsPingOwners
         | ChatCommand::UserInfo { .. }
         | ChatCommand::TeamStats { .. }
         | ChatCommand::Unlock { .. }
@@ -1843,35 +1839,6 @@ async fn goals_ping_owners(
         }
     });
     Ok("Goal owner pings started.".to_string())
-}
-
-fn trigger_docs_update(zulip: &ZulipClient, message: &Message) -> anyhow::Result<Option<String>> {
-    let message = message.clone();
-    // The default Zulip timeout of 10 seconds can be too short, so process in
-    // the background.
-    let zulip = zulip.clone();
-    tokio::task::spawn(async move {
-        let response = match docs_update().await {
-            Ok(None) => "No updates found.".to_string(),
-            Ok(Some(pr)) => format!("Created docs update PR <{}>", pr.html_url),
-            Err(e) => {
-                // Don't send errors to Zulip since they may contain sensitive data.
-                log::error!("Docs update via Zulip failed: {e:?}");
-                "Docs update failed, please check the logs for more details.".to_string()
-            }
-        };
-        let recipient = message.sender_to_recipient();
-        let message = MessageApiRequest {
-            recipient,
-            content: &response,
-        };
-        if let Err(e) = message.send(&zulip).await {
-            log::error!("failed to send Zulip response: {e:?}\nresponse was:\n{response}");
-        }
-    });
-    Ok(Some(
-        "Docs update in progress, I'll let you know when I'm finished.".to_string(),
-    ))
 }
 
 /// Formats user's GitHub comment for display in the Zulip message.

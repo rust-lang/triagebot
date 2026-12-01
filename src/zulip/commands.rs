@@ -27,8 +27,6 @@ pub enum ChatCommand {
         /// Issue or pull-request number to unlock.
         id: PullRequestNumber,
     },
-    /// Update docs
-    DocsUpdate,
     /// Ping goal owners for updates.
     GoalsPingOwners,
     /// Show recent GitHub activity of a user.
@@ -150,8 +148,6 @@ pub enum StreamCommand {
     EndMeeting,
     /// Read a document.
     Read,
-    /// Update docs.
-    DocsUpdate,
     /// Accept or decline a backport.
     Backport {
         /// Accept or decline this backport? Allowed: "accept", "accepted", "approve", "approved", "decline", "declined".
