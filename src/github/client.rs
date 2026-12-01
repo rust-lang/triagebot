@@ -20,7 +20,7 @@ use bytes::Bytes;
 use chrono::{DateTime, Utc};
 use http::HeaderValue;
 use octocrab::Octocrab;
-use octocrab::models::InstallationId;
+use octocrab::models::{AppId, InstallationId};
 
 // TODO: Update to "2026-03-10" and see what breaks
 // current version 2022-11-28 (supported until March 2028)
@@ -177,6 +177,14 @@ impl GithubClient {
             )
             .expect("couldn't parse GITHUB_RAW_URL"),
         )
+    }
+
+    /// Get the ID of the logged in GitHub App, if there is any.
+    pub(crate) fn app_id(&self) -> Option<AppId> {
+        self.app_auth.as_ref().and_then(|auth| match auth {
+            GithubAuth::Pat { .. } => None,
+            GithubAuth::App { app_auth, .. } => Some(app_auth.app_id),
+        })
     }
 
     /// Ensures that a valid installation token is present for App auth.

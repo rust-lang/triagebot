@@ -1,6 +1,6 @@
-use chrono::FixedOffset;
-
 use crate::github::{Comment, GitHubUser, Issue, Label, Repository};
+use chrono::FixedOffset;
+use octocrab::models::AppId;
 
 /// An event triggered by a webhook.
 #[derive(Debug)]
@@ -93,6 +93,13 @@ impl Event {
             Event::Issue(e) => &e.issue.user,
             Event::IssueComment(e) => &e.comment.user,
             Event::Push(e) => &e.sender,
+        }
+    }
+
+    pub fn github_app_user_id(&self) -> Option<AppId> {
+        match self {
+            Event::Create(_) | Event::Issue(_) | Event::Push(_) => None,
+            Event::IssueComment(e) => e.comment.performed_via_github_app.as_ref().map(|i| i.id),
         }
     }
 
