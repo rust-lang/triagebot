@@ -208,10 +208,10 @@ impl GithubClient {
             .map(|r| r.url().clone());
         let auth = match (url, &self.app_auth) {
             (Some(url), Some(auth)) => {
-                let repo = REPOS_WITH_GITHUB_APP_AUTH
+                if REPOS_WITH_GITHUB_APP_AUTH
                     .iter()
-                    .find(|r| url.path().contains(*r));
-                if let Some(_repo) = repo {
+                    .any(|r| url.path().contains(*r))
+                {
                     // We found an opt-in repo, use Github App auth for it
                     auth
                 } else {

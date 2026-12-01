@@ -203,7 +203,7 @@ pub async fn webhook(
         let is_app_webhook = meta.installation.is_some();
 
         // Skip handling the webhook if it doesn't match.
-        if (is_opt_in && !is_app_webhook) || (!is_opt_in && is_app_webhook) {
+        if is_opt_in != is_app_webhook {
             tracing::warn!(
                 "Skipping handling webhook for repo {}. Is App webhook: {is_app_webhook}",
                 meta.repository.full_name,
