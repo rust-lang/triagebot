@@ -81,8 +81,14 @@ pub async fn handle(ctx: &Context, event: &Event) -> Vec<HandlerError> {
     // Ignore comments made by triagebot itself
     // We allow handling issue bodies, because sometimes triagebot opens PRs and we want to react to
     // them.
-    if matches!(event, Event::IssueComment(_)) && event.user().login == ctx.username {
-        return errors;
+    if matches!(event, Event::IssueComment(_)) {
+        if let Some(app_id) = ctx.github.app_id()
+            && Some(app_id) == event.github_app_user_id()
+        {
+            return errors;
+        } else if event.user().login == ctx.username {
+            return errors;
+        }
     }
 
     if let (Ok(config), Event::Issue(event)) = (config.as_ref(), event) {

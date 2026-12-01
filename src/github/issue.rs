@@ -1,5 +1,6 @@
 use anyhow::Context;
 use chrono::Utc;
+use octocrab::models::AppId;
 use octocrab::models::issues::IssueStateReason;
 use octocrab::models::pulls::MergeableState;
 use reqwest::StatusCode;
@@ -742,6 +743,11 @@ impl Issue {
 // Comments
 
 #[derive(Debug, serde::Deserialize)]
+pub struct GithubAppMetaInfo {
+    pub id: AppId,
+}
+
+#[derive(Debug, serde::Deserialize)]
 pub struct Comment {
     pub id: u64,
     pub node_id: String,
@@ -760,6 +766,7 @@ pub struct Comment {
     #[serde(default, rename = "state")]
     pub pr_review_state: Option<PullRequestReviewState>,
     pub author_association: AuthorAssociation,
+    pub performed_via_github_app: Option<GithubAppMetaInfo>,
 }
 
 #[derive(Debug, serde::Deserialize, Eq, PartialEq)]
