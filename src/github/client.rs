@@ -13,7 +13,7 @@ use std::time::{Duration, SystemTime};
 use tracing as log;
 use url::Url;
 
-use crate::github::REPOS_WITH_GITHUB_APP_AUTH;
+use crate::github::{IssueRepository, REPOS_WITH_GITHUB_APP_AUTH};
 use crate::jobs::Job;
 use crate::utils::UrlExt;
 use bytes::Bytes;
@@ -27,6 +27,11 @@ use octocrab::models::{AppId, InstallationId};
 // Note: If you specify an API version that is no longer supported, you will receive a 410 Gone response.
 // see: https://docs.github.com/rest/about-the-rest-api/api-versions?apiVersion=2026-03-10
 const GITHUB_API_VERSION: &str = "2022-11-28";
+
+/// Default repository used for API calls that are not attached to a specific repo.
+pub(crate) fn default_issue_repository() -> IssueRepository {
+    IssueRepository::new("rust-lang", "rust")
+}
 
 const TRIAGEBOT_USER_AGENT: &str = "rust-lang-triagebot";
 
@@ -192,14 +197,19 @@ impl GithubClient {
     ///
     /// Fetches a new installation token if the cache is empty or the token
     /// is about to expire (within 5 minutes).
-    async fn ensure_app_token(&self, request: &RequestBuilder) -> anyhow::Result<RequestToken> {
+    async fn ensure_app_token(
+        &self,
+        request: &RequestBuilder,
+        repo: Option<&IssueRepository>,
+    ) -> anyhow::Result<RequestToken> {
         // Temporary combination of two auth mechanisms:
         // If we figure out that we are working with a repo that opted into using Github App auth,
         // and that auth is present, use Github App auth.
         // Otherwise, use token auth.
 
-        // Because we don't know what repository we are dealing with here, we have to resort to a
-        // hack, and try to parse it from the URL.
+        // If `repo` is `Some`, we assume that the request is related to that repository.
+        // If not, then we don't know what repository we are dealing with here, we have to resort
+        // to a hack, and try to parse it from the URL.
         // But getting the URL from a `RequestBuilder` also isn't trivial, we have to first
         // build a cloned request out of it, and then get the URL.
         let url = request
@@ -208,10 +218,15 @@ impl GithubClient {
             .map(|r| r.url().clone());
         let auth = match (url, &self.app_auth) {
             (Some(url), Some(auth)) => {
-                if REPOS_WITH_GITHUB_APP_AUTH
-                    .iter()
-                    .any(|r| url.path().contains(*r))
-                {
+                let found_opt_in_repo = match repo {
+                    Some(repo) => {
+                        REPOS_WITH_GITHUB_APP_AUTH.contains(&repo.full_repo_name().as_str())
+                    }
+                    None => REPOS_WITH_GITHUB_APP_AUTH
+                        .iter()
+                        .any(|r| url.path().contains(*r)),
+                };
+                if found_opt_in_repo {
                     // We found an opt-in repo, use Github App auth for it
                     auth
                 } else {
@@ -338,14 +353,14 @@ impl GithubClient {
     pub async fn send_req(&self, req: RequestBuilder) -> anyhow::Result<Bytes> {
         const MAX_DEFAULT_RESPONSE_SIZE: usize = 8 * 1024 * 1024; // 8 Mib
 
-        self.send_req_with_limit(req, MAX_DEFAULT_RESPONSE_SIZE)
+        self.send_req_with_limit(req, MAX_DEFAULT_RESPONSE_SIZE, None)
             .await
     }
 
     /// Send a request without checking response size, and return the raw response.
     /// The caller is responsible for checking whether the response was successful or not.
     pub async fn send_req_raw(&self, req: RequestBuilder) -> anyhow::Result<Response> {
-        let token = self.ensure_app_token(&req).await?;
+        let token = self.ensure_app_token(&req, None).await?;
         let req = req.configure(token).build()?;
         Ok(self.client.execute(req).await?)
     }
@@ -355,6 +370,7 @@ impl GithubClient {
         &self,
         req: RequestBuilder,
         max_response_size: usize,
+        repo: Option<&IssueRepository>,
     ) -> anyhow::Result<Bytes> {
         const MAX_ATTEMPTS: u32 = 2;
 
@@ -362,7 +378,7 @@ impl GithubClient {
 
         let req_dbg = format!("{req:?}");
 
-        let token = self.ensure_app_token(&req).await?;
+        let token = self.ensure_app_token(&req, repo).await?;
 
         let req = req
             .configure(token)
@@ -375,7 +391,7 @@ impl GithubClient {
         if self.retry_rate_limit
             && let Some(sleep) = Self::needs_retry(&resp).await
         {
-            resp = self.retry(req, sleep, MAX_ATTEMPTS).await?;
+            resp = self.retry(req, sleep, MAX_ATTEMPTS, repo).await?;
         }
 
         let maybe_err = resp.error_for_status_ref().err();
@@ -453,12 +469,13 @@ impl GithubClient {
         reset_time.saturating_sub(epoch_time)
     }
 
-    fn retry(
-        &self,
+    fn retry<'a>(
+        &'a self,
         req: Request,
         sleep: Duration,
         remaining_attempts: u32,
-    ) -> BoxFuture<'_, Result<Response, anyhow::Error>> {
+        repo: Option<&'a IssueRepository>,
+    ) -> BoxFuture<'a, Result<Response, anyhow::Error>> {
         #[derive(Debug, serde::Deserialize)]
         struct RateLimitResponse {
             resources: RateLimitResources,
@@ -474,7 +491,7 @@ impl GithubClient {
             tokio::time::sleep(sleep).await;
 
             let rate_limit_req = self.client.get(format!("{}/rate_limit", self.api_url));
-            let token = self.ensure_app_token(&rate_limit_req).await?;
+            let token = self.ensure_app_token(&rate_limit_req, repo).await?;
 
             // check rate limit
             let rate_resp = self
@@ -508,7 +525,7 @@ impl GithubClient {
             if let Some(sleep) = Self::needs_retry(&resp).await
                 && remaining_attempts > 0
             {
-                return self.retry(req, sleep, remaining_attempts - 1).await;
+                return self.retry(req, sleep, remaining_attempts - 1, repo).await;
             }
 
             Ok(resp)
@@ -574,6 +591,7 @@ impl GithubClient {
     /// error message.
     pub async fn graphql_query_with_errors(
         &self,
+        repo: &IssueRepository,
         query: &str,
         vars: serde_json::Value,
     ) -> anyhow::Result<serde_json::Value> {
@@ -589,6 +607,7 @@ impl GithubClient {
                         "variables": vars,
                     })),
                 MAX_DEFAULT_GRAPH_QL_RESPONSE_SIZE,
+                Some(repo),
             )
             .await?;
 
@@ -601,10 +620,12 @@ impl GithubClient {
     /// for specific errors.
     pub async fn graphql_query(
         &self,
+        repo: &IssueRepository,
         query: &str,
         vars: serde_json::Value,
     ) -> anyhow::Result<serde_json::Value> {
-        let mut result: serde_json::Value = self.graphql_query_with_errors(query, vars).await?;
+        let mut result: serde_json::Value =
+            self.graphql_query_with_errors(repo, query, vars).await?;
         if let Some(errors) = result["errors"].take().as_array_mut() {
             anyhow::bail!(GraphQlErrors {
                 errors: std::mem::take(errors)
