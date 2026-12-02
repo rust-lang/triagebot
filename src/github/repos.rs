@@ -396,35 +396,6 @@ impl GithubClient {
         };
         Ok(repo_id)
     }
-
-    /// Returns the number of issues or PRs that match the given query.
-    ///
-    /// See
-    /// <https://docs.github.com/en/search-github/searching-on-github/searching-issues-and-pull-requests>
-    /// and
-    /// <https://docs.github.com/en/search-github/getting-started-with-searching-on-github/understanding-the-search-syntax>
-    /// for the query syntax.
-    pub async fn issue_search_count(&self, query: &str) -> anyhow::Result<u64> {
-        let data = self
-            .graphql_query(
-                "query($query: String!) {
-                  search(query: $query, type: ISSUE, first: 0) {
-                    issueCount
-                  }
-                }",
-                serde_json::json!({
-                    "query": query,
-                }),
-            )
-            .await?;
-        if let serde_json::Value::Number(count) = &data["data"]["search"]["issueCount"]
-            && let Some(count) = count.as_u64()
-        {
-            Ok(count)
-        } else {
-            anyhow::bail!("expected issue count, got {data}");
-        }
-    }
 }
 
 #[derive(Debug, serde::Deserialize)]
@@ -708,56 +679,6 @@ impl Repository {
         )
     }
 
-    /// Creates a new git tree based on another tree.
-    pub async fn update_tree(
-        &self,
-        client: &GithubClient,
-        base_tree: &str,
-        tree: &[GitTreeEntry],
-    ) -> anyhow::Result<GitTreeObject> {
-        let url = self.url(client, ["git", "trees"]);
-        client
-            .json(client.post(url).json(&serde_json::json!({
-                "base_tree": base_tree,
-                "tree": tree,
-            })))
-            .await
-            .with_context(|| {
-                format!(
-                    "{} failed to update tree with base {base_tree}",
-                    self.full_name
-                )
-            })
-    }
-
-    /// Creates a new PR.
-    pub async fn new_pr(
-        &self,
-        client: &GithubClient,
-        title: &str,
-        head: &str,
-        base: &str,
-        body: &str,
-    ) -> anyhow::Result<Issue> {
-        let url = self.url(client, ["pulls"]);
-        let mut issue: Issue = client
-            .json(client.post(url).json(&serde_json::json!({
-                "title": title,
-                "head": head,
-                "base": base,
-                "body": body,
-            })))
-            .await
-            .with_context(|| {
-                format!(
-                    "{} failed to create a new PR head={head} base={base} title={title}",
-                    self.full_name
-                )
-            })?;
-        issue.pull_request = Some(PullRequestDetails::new());
-        Ok(issue)
-    }
-
     /// Get or create a [`Milestone`].
     ///
     /// This will not change the state if it already exists.
@@ -851,41 +772,6 @@ impl GithubClient {
         self.json(self.get(url))
             .await
             .with_context(|| format!("{org}/{repo} failed to get git reference {refname}"))
-    }
-}
-
-impl Repository {
-    /// Retrieves a git reference for the given refname.
-    pub async fn get_reference(
-        &self,
-        client: &GithubClient,
-        refname: &str,
-    ) -> anyhow::Result<GitReference> {
-        client
-            .get_reference(self.owner(), self.name(), refname)
-            .await
-    }
-
-    /// Updates an existing git reference to a new SHA.
-    pub async fn update_reference(
-        &self,
-        client: &GithubClient,
-        refname: &str,
-        sha: &str,
-    ) -> anyhow::Result<GitReference> {
-        let url = self.url(client, ["git", "refs", refname]);
-        client
-            .json(client.patch(url).json(&serde_json::json!({
-                "sha": sha,
-                "force": true,
-            })))
-            .await
-            .with_context(|| {
-                format!(
-                    "{} failed to update reference {refname} to {sha}",
-                    self.full_name
-                )
-            })
     }
 }
 
@@ -1018,21 +904,8 @@ pub struct GithubCommitFile {
     pub filename: String,
 }
 
-#[derive(Debug, serde::Deserialize)]
-pub struct GitCommit {
-    pub sha: String,
-    pub author: GitUser,
-    pub message: String,
-    pub tree: GitCommitTree,
-}
-
 #[derive(Clone, Debug, serde::Deserialize)]
 pub struct GitCommitTree {
-    pub sha: String,
-}
-
-#[derive(Debug, serde::Deserialize)]
-pub struct GitTreeObject {
     pub sha: String,
 }
 
@@ -1091,90 +964,6 @@ impl Repository {
             }
             page += 1;
         }
-    }
-
-    /// Retrieves a git commit for the given SHA.
-    pub async fn git_commit(&self, client: &GithubClient, sha: &str) -> anyhow::Result<GitCommit> {
-        let url = self.url(client, ["git", "commits", sha]);
-        client
-            .json(client.get(url))
-            .await
-            .with_context(|| format!("{} failed to get git commit {sha}", self.full_name))
-    }
-
-    /// Creates a new commit.
-    pub async fn create_commit(
-        &self,
-        client: &GithubClient,
-        message: &str,
-        parents: &[&str],
-        tree: &str,
-    ) -> anyhow::Result<GitCommit> {
-        let url = self.url(client, ["git", "commits"]);
-        client
-            .json(client.post(url).json(&serde_json::json!({
-                "message": message,
-                "parents": parents,
-                "tree": tree,
-            })))
-            .await
-            .with_context(|| format!("{} failed to create commit for tree {tree}", self.full_name))
-    }
-}
-
-// Submodule
-
-#[derive(Debug, serde::Deserialize)]
-pub struct Submodule {
-    pub name: String,
-    pub path: String,
-    pub sha: String,
-    pub submodule_git_url: String,
-}
-
-impl Submodule {
-    /// Returns the `Repository` this submodule points to.
-    ///
-    /// This assumes that the submodule is on GitHub.
-    pub async fn repository(&self, client: &GithubClient) -> anyhow::Result<Repository> {
-        let fullname = self
-            .submodule_git_url
-            .strip_prefix("https://github.com/")
-            .ok_or_else(|| {
-                anyhow::anyhow!(
-                    "only github submodules supported, got {}",
-                    self.submodule_git_url
-                )
-            })?
-            .strip_suffix(".git")
-            .ok_or_else(|| {
-                anyhow::anyhow!("expected .git suffix, got {}", self.submodule_git_url)
-            })?;
-        client.repository(fullname).await
-    }
-}
-
-impl Repository {
-    /// Returns information about the git submodule at the given path.
-    ///
-    /// `refname` is the ref to use for fetching information. If `None`, will
-    /// use the latest version on the default branch.
-    pub async fn submodule(
-        &self,
-        client: &GithubClient,
-        path: &str,
-        refname: Option<&str>,
-    ) -> anyhow::Result<Submodule> {
-        let mut url = self.url(client, ["contents", path]);
-        if let Some(refname) = refname {
-            url.query_pairs_mut().append_pair("ref", refname);
-        }
-        client.json(client.get(url)).await.with_context(|| {
-            format!(
-                "{} failed to get submodule path={path} refname={refname:?}",
-                self.full_name
-            )
-        })
     }
 }
 

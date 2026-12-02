@@ -56,7 +56,7 @@ use crate::{
     db::jobs::JobSchedule,
     github::client::GithubRateLimitLoggingJob,
     handlers::{
-        Context, docs_update::DocsUpdateJob, major_change::MajorChangeAcceptanceJob,
+        Context, major_change::MajorChangeAcceptanceJob,
         review_changes_since::AddReviewChangesSinceLinkJob, rustc_commits::RustcCommitsJob,
     },
 };
@@ -72,7 +72,6 @@ pub const JOB_PROCESSING_CADENCE_IN_SECS: u64 = 60;
 // The default jobs list that are currently scheduled to run
 pub fn jobs() -> Vec<Box<dyn Job + Send + Sync>> {
     vec![
-        Box::new(DocsUpdateJob),
         Box::new(RustcCommitsJob),
         Box::new(PullRequestAssignmentUpdate),
         Box::new(MajorChangeAcceptanceJob),
@@ -85,12 +84,6 @@ pub fn jobs() -> Vec<Box<dyn Job + Send + Sync>> {
 // Definition of the schedule repetition for the jobs we want to run.
 pub fn default_jobs() -> Vec<JobSchedule> {
     vec![
-        JobSchedule {
-            name: DocsUpdateJob.name(),
-            // Around 9am Pacific time on every Monday.
-            schedule: Schedule::from_str("0 00 17 * * Mon *").unwrap(),
-            metadata: serde_json::Value::Null,
-        },
         JobSchedule {
             name: RustcCommitsJob.name(),
             // Every 30 minutes...

@@ -20,7 +20,6 @@ mod bot_pull_requests;
 mod check_commits;
 mod close;
 mod concern;
-pub mod docs_update;
 mod github_releases;
 pub mod goals;
 mod issue_links;
