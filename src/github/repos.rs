@@ -196,7 +196,7 @@ impl GithubClient {
 
         let url = repo.url(self, ["actions", "jobs", num!(job_id), "logs"]);
         let body = self
-            .send_req_with_limit(self.get(url), MAX_LOG_SIZE_IN_MB)
+            .send_req_with_limit(self.get(url), MAX_LOG_SIZE_IN_MB, Some(repo))
             .await
             .context("failed to retrieve job logs")?;
         Ok(String::from_utf8_lossy(&body).to_string())
@@ -239,7 +239,7 @@ impl GithubClient {
                     .get(url)
                     .header("Accept", "application/vnd.github.diff");
                 let body = self
-                    .send_req_with_limit(req, 16 * 1024 * 1024)
+                    .send_req_with_limit(req, 16 * 1024 * 1024, Some(repo))
                     .await
                     .context("failed to get .diff")?;
 
@@ -380,6 +380,7 @@ impl GithubClient {
     pub async fn graphql_repo_id(&self, owner: &str, repo: &str) -> anyhow::Result<String> {
         let mut repo_id = self
             .graphql_query(
+                &IssueRepository::new(owner, repo),
                 "query($owner:String!, $repo:String!) {
                     repository(owner: $owner, name: $repo) {
                         id
@@ -404,9 +405,14 @@ impl GithubClient {
     /// and
     /// <https://docs.github.com/en/search-github/getting-started-with-searching-on-github/understanding-the-search-syntax>
     /// for the query syntax.
-    pub async fn issue_search_count(&self, query: &str) -> anyhow::Result<u64> {
+    pub async fn issue_search_count(
+        &self,
+        repo: &IssueRepository,
+        query: &str,
+    ) -> anyhow::Result<u64> {
         let data = self
             .graphql_query(
+                repo,
                 "query($query: String!) {
                   search(query: $query, type: ISSUE, first: 0) {
                     issueCount
@@ -532,6 +538,10 @@ impl Repository {
                 .into_iter()
                 .chain(segments),
         )
+    }
+
+    pub(crate) fn repo(&self) -> IssueRepository {
+        IssueRepository::new(self.owner(), self.name())
     }
 
     pub fn owner(&self) -> &str {
@@ -924,6 +934,7 @@ impl Repository {
         loop {
             let mut data = client
                 .graphql_query(
+                    &self.repo(),
                     "query($owner:String!, $repo:String!, $after:String) {
                        repository(owner: $owner, name: $repo) {
                          pullRequests(states: OPEN, first: 100, after: $after) {
