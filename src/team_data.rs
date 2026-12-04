@@ -41,7 +41,7 @@ impl TeamClient {
         let permission = self.teams().await?;
         let map = permission.teams;
         let is_triager = map
-            .get("wg-triage")
+            .get("triage")
             .is_some_and(|w| w.members.iter().any(|g| g.github == gh_login));
         let is_async_member = map
             .get("wg-async")
