@@ -445,6 +445,7 @@ r#":warning: **Warning** :warning:
                 mergeable: None,
                 mergeable_state: None,
                 author_association: octocrab::models::AuthorAssociation::Contributor.into(),
+                performed_via_github_app: None,
             },
             changes: None,
             before: None,

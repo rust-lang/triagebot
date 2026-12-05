@@ -59,6 +59,9 @@ pub struct Context {
     pub host_url: Url,
     pub crates_io: CratesIoApi,
     pub db: crate::db::ClientPool,
+    /// Username under which you can send commands to this bot, e.g. `rustbot`.
+    /// Note: do not user this for checking whether some GitHub actions were performed by triagebot.
+    /// Use [Event::was_made_by_triagebot] instead.
     pub username: String,
     pub octocrab: Octocrab,
     /// Represents the workqueue (assigned open PRs) of individual reviewers, per repository.
@@ -78,17 +81,9 @@ pub async fn handle(ctx: &Context, event: &Event) -> Vec<HandlerError> {
     }
     let mut errors = Vec::new();
 
-    // Ignore comments made by triagebot itself
-    // We allow handling issue bodies, because sometimes triagebot opens PRs and we want to react to
-    // them.
-    if matches!(event, Event::IssueComment(_)) {
-        if let Some(app_id) = ctx.github.app_id()
-            && Some(app_id) == event.github_app_user_id()
-        {
-            return errors;
-        } else if event.user().login == ctx.username {
-            return errors;
-        }
+    // Ignore events made by triagebot itself
+    if event.was_made_by_triagebot(ctx) {
+        return errors;
     }
 
     if let (Ok(config), Event::Issue(event)) = (config.as_ref(), event) {
