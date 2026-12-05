@@ -23,11 +23,6 @@ pub(super) async fn handle(
         return Ok(());
     };
 
-    if event.user().login == ctx.username {
-        // just in case, ignore our own events on issues/PRs
-        return Ok(());
-    }
-
     if config.exclude_issues && !issue.is_pr() {
         return Ok(());
     }

@@ -100,6 +100,9 @@ pub struct Issue {
 
     /// How the author is associated with the repository
     pub author_association: AuthorAssociation,
+
+    /// Was the issue action performed by a GitHub App?
+    pub performed_via_github_app: Option<GithubAppMetaInfo>,
 }
 
 #[derive(PartialEq, Eq, Debug, Clone, Ord, PartialOrd, serde::Deserialize)]
