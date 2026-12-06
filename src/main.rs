@@ -1,14 +1,13 @@
 #![allow(clippy::new_without_default)]
 
 use anyhow::Context as _;
+use axum::Router;
 use axum::body::Body;
-use axum::error_handling::HandleErrorLayer;
 use axum::extract::State;
 use axum::http::HeaderName;
 use axum::middleware::{self, Next};
-use axum::response::{Html, IntoResponse, Response};
+use axum::response::{IntoResponse, Response};
 use axum::routing::{get, post};
-use axum::{BoxError, Router};
 use hyper::{Request, StatusCode};
 use std::time::Duration;
 use std::{env, net::SocketAddr, sync::Arc};
@@ -16,8 +15,6 @@ use throttle_kit::{ClientIpConfig, InMemoryBackend, IpNet, Quota};
 use tokio::sync::RwLock;
 use tokio::{task, time};
 use tower::ServiceBuilder;
-use tower::buffer::BufferLayer;
-use tower::limit::RateLimitLayer;
 use tower_http::catch_panic::CatchPanicLayer;
 use tower_http::compression::CompressionLayer;
 use tower_http::request_id::{MakeRequestUuid, PropagateRequestIdLayer, SetRequestIdLayer};
@@ -195,24 +192,6 @@ async fn run_server(addr: SocketAddr) -> anyhow::Result<()> {
         .layer(CatchPanicLayer::new())
         .layer(middleware::from_fn(block_user_agents));
 
-    let agenda = Router::new()
-        .route("/", get(|| async { Html(triagebot::agenda::INDEX) }))
-        .route(
-            "/types/planning",
-            get(triagebot::agenda::types_planning_http),
-        )
-        .layer(
-            ServiceBuilder::new()
-                .layer(HandleErrorLayer::new(|err: BoxError| async move {
-                    (
-                        StatusCode::INTERNAL_SERVER_ERROR,
-                        format!("Unhandled error: {err}"),
-                    )
-                }))
-                .layer(BufferLayer::new(5))
-                .layer(RateLimitLayer::new(2, Duration::from_secs(60))),
-        );
-
     let protected = Router::new()
         .route(
             "/gha-logs/{owner}/{repo}/{log-id}",
@@ -288,7 +267,6 @@ async fn run_server(addr: SocketAddr) -> anyhow::Result<()> {
             get(triagebot::gh_comments::relative_time_element_js),
         )
         .merge(protected)
-        .nest("/agenda", agenda)
         .route("/bors-commit-list", get(triagebot::bors::bors_commit_list))
         .route("/zulip-hook", post(triagebot::zulip::webhook))
         .route("/github-hook", post(triagebot::github::webhook))

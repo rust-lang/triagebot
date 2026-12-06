@@ -1,13 +1,8 @@
 use std::sync::Arc;
 
 use crate::actions::{Action, Query, QueryKind, QueryMap, Step};
-use crate::errors::AppError;
 use crate::github::issue_query::LeastRecentlyReviewedPullRequests;
 use crate::github::issue_query::Query as IssueQuery;
-
-pub async fn types_planning_http() -> axum::response::Result<String, AppError> {
-    Ok(types_planning().call().await?)
-}
 
 pub fn prioritization() -> Box<dyn Action> {
     Box::new(Step {
@@ -463,69 +458,6 @@ pub fn prioritization() -> Box<dyn Action> {
     })
 }
 
-pub fn types_planning() -> Box<dyn Action + Send + Sync> {
-    Box::new(Step {
-        name: "types_planning_agenda",
-        actions: vec![
-            Query {
-                repos: vec![("rust-lang", "types-team")],
-                queries: vec![
-                    QueryMap {
-                        name: "roadmap_tracking_issues",
-                        kind: QueryKind::List,
-                        query: Arc::new(IssueQuery {
-                            filters: vec![("state", "open"), ("is", "issue")],
-                            include_labels: vec!["roadmap-tracking-issue"],
-                            exclude_labels: vec![],
-                        }),
-                    },
-                    QueryMap {
-                        name: "deep_dive_proposals",
-                        kind: QueryKind::List,
-                        query: Arc::new(IssueQuery {
-                            filters: vec![("state", "open"), ("is", "issue")],
-                            include_labels: vec!["deep-dive-proposal"],
-                            exclude_labels: vec![],
-                        }),
-                    },
-                    QueryMap {
-                        name: "major_changes",
-                        kind: QueryKind::List,
-                        query: Arc::new(IssueQuery {
-                            filters: vec![("state", "open"), ("is", "issue")],
-                            include_labels: vec!["major-change"],
-                            exclude_labels: vec![],
-                        }),
-                    },
-                ],
-            },
-            Query {
-                repos: vec![("rust-lang", "rust")],
-                queries: vec![
-                    QueryMap {
-                        name: "nominated_issues",
-                        kind: QueryKind::List,
-                        query: Arc::new(IssueQuery {
-                            filters: vec![("state", "open"), ("is", "issue")],
-                            include_labels: vec!["I-types-nominated"],
-                            exclude_labels: vec![],
-                        }),
-                    },
-                    QueryMap {
-                        name: "types_fcps",
-                        kind: QueryKind::List,
-                        query: Arc::new(IssueQuery {
-                            filters: vec![("state", "open")],
-                            include_labels: vec!["T-types", "proposed-final-comment-period"],
-                            exclude_labels: vec![],
-                        }),
-                    },
-                ],
-            },
-        ],
-    })
-}
-
 // Things to add (maybe):
 // - Compiler RFCs
 // - P-high issues
@@ -546,14 +478,3 @@ pub fn compiler_backlog_bonanza() -> Box<dyn Action> {
         }],
     })
 }
-
-// Lists available agenda pages
-pub static INDEX: &str = r#"
-<html>
-<body>
-<ul>
-    <li><a href="/agenda/types/planning">T-types planning agenda</a></li>
-</ul>
-</body>
-</html>
-"#;
