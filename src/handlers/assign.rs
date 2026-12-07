@@ -1123,12 +1123,13 @@ pub(super) async fn handle_command(
                 return Ok(());
             } // we are done
             Err(AssignmentError::InvalidAssignee) => {
-                issue.set_assignee(&ctx.github, &ctx.username).await?;
-                let cmt_body = format!(
-                    "This issue has been assigned to @{to_assign} via [this comment]({}).",
-                    event.html_url().unwrap()
-                );
-                e.apply(&ctx.github, cmt_body).await?;
+                return Err(anyhow::anyhow!(
+                    r#"Cannot assign `{to_assign}` (invalid assignee).
+
+@{to_assign} Please comment `@{} claim` to assign yourself to this issue.
+"#,
+                    ctx.username
+                ));
             }
             Err(e) => return Err(e.into()),
         }

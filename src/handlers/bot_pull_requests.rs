@@ -14,11 +14,6 @@ pub(crate) async fn handle(ctx: &Context, event: &Event) -> anyhow::Result<()> {
         return Ok(());
     }
 
-    // avoid acting on our own open events, otherwise we'll infinitely loop
-    if event.sender.login == ctx.username {
-        return Ok(());
-    }
-
     // If it's not the github-actions bot, we don't expect this handler to be needed. Skip the
     // event.
     if event.sender.login != "github-actions[bot]" {

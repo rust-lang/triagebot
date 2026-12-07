@@ -1,4 +1,5 @@
 use crate::github::{Comment, GitHubUser, Issue, Label, Repository};
+use crate::handlers::Context;
 use chrono::FixedOffset;
 use octocrab::models::AppId;
 
@@ -96,10 +97,26 @@ impl Event {
         }
     }
 
-    pub fn github_app_user_id(&self) -> Option<AppId> {
+    /// Was this event performed by triagebot itself?
+    /// Note that it only checks comments and issues events for now, not other kinds of events
+    /// (for those it returns `false`).
+    pub fn was_made_by_triagebot(&self, ctx: &Context) -> bool {
+        if let Some(app_id) = ctx.github.app_id()
+            && Some(app_id) == self.performed_by_gh_app()
+        {
+            true
+        } else if self.user().login == ctx.username {
+            true
+        } else {
+            false
+        }
+    }
+
+    fn performed_by_gh_app(&self) -> Option<AppId> {
         match self {
-            Event::Create(_) | Event::Issue(_) | Event::Push(_) => None,
-            Event::IssueComment(e) => e.comment.performed_via_github_app.as_ref().map(|i| i.id),
+            Event::IssueComment(e) => e.comment.performed_via_github_app.as_ref().map(|p| p.id),
+            Event::Issue(e) => e.issue.performed_via_github_app.as_ref().map(|p| p.id),
+            Event::Create(_) | Event::Push(_) => None,
         }
     }
 

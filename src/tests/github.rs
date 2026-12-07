@@ -77,6 +77,7 @@ pub fn issue(
         mergeable: None,
         mergeable_state: None,
         author_association: octocrab::models::AuthorAssociation::None.into(),
+        performed_via_github_app: None,
     }
 }
 
