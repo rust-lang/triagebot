@@ -2,7 +2,7 @@
 
 use std::fmt;
 
-use crate::interactions::REPORT_TO;
+use crate::{github::client::GraphQlErrors, interactions::REPORT_TO};
 
 use axum::{
     http::StatusCode,
@@ -74,6 +74,14 @@ impl IntoResponse for AppError {
                     "Something went wrong: {}\n\nNetwork error: {err}\n\n{REPORT_TO}",
                     self.0
                 ),
+            )
+        } else if let Some(graphql_errors) = self.0.downcast_ref::<GraphQlErrors>()
+            && let [error] = &*graphql_errors.errors
+            && error.message.starts_with("API rate limit exceeded")
+        {
+            (
+                StatusCode::TOO_MANY_REQUESTS,
+                format!("Unexpected low GitHub rate limit. Too many requests; try again later.\n\n{REPORT_TO}"),
             )
         } else {
             (
