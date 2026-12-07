@@ -13,7 +13,7 @@ use tracing::debug;
 
 pub(crate) mod event;
 
-use crate::github::{PullRequestDetails, REPOS_WITH_GITHUB_APP_AUTH};
+use crate::github::{PullRequestDetails, REPOS_WITHOUT_GITHUB_APP_AUTH};
 use crate::handlers::HandlerError;
 use crate::interactions::ErrorComment;
 use event::*;
@@ -192,18 +192,21 @@ pub async fn webhook(
     }
 
     // Try to parse information out of the webhook that would help us identify that it is a webhook
-    // coming from a repository that has opted into using Github App auth.
-    // For those repositories, we are receiving webhooks twice, once per the whole-org
-    // webhook setup, and also through the App installation.
-    // We want to ignore whole-org webhooks for those repositories, to avoid duplicated handling.
+    // coming from a Github App installation.
+    // We currently receive all webhooks twice, once per the whole-org webhook setup, and also
+    // through the App installation.
+    // We want to ignore whole-org webhooks for repositories who use Github App authentication,
+    // and App webhooks for repositories that opt out of the Github App authentication,
+    // to avoid duplicated handling.
     if let Ok(meta) = serde_json::from_str::<PayloadMeta>(&payload) {
-        // Has this repository opted into using Github app auth?
-        let is_opt_in = REPOS_WITH_GITHUB_APP_AUTH.contains(&meta.repository.full_name.as_str());
+        // Has this repository opted out of using Github app auth?
+        let is_opt_out =
+            REPOS_WITHOUT_GITHUB_APP_AUTH.contains(&meta.repository.full_name.as_str());
         // Is this a webhook coming from a Github App?
         let is_app_webhook = meta.installation.is_some();
 
         // Skip handling the webhook if it doesn't match.
-        if is_opt_in != is_app_webhook {
+        if is_opt_out == is_app_webhook {
             tracing::warn!(
                 "Skipping handling webhook for repo {}. Is App webhook: {is_app_webhook}",
                 meta.repository.full_name,
