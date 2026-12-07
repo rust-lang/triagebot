@@ -63,7 +63,7 @@ use crate::{
 
 /// How often new cron-based jobs will be placed in the queue.
 /// This is the minimum period *between* a single cron task's executions.
-pub const JOB_SCHEDULING_CADENCE_IN_SECS: u64 = 900;
+pub const JOB_SCHEDULING_CADENCE_IN_SECS: u64 = 60;
 
 /// How often the database is inspected for jobs which need to execute.
 /// This is the granularity at which events will occur.
@@ -105,8 +105,8 @@ pub fn default_jobs() -> Vec<JobSchedule> {
         },
         JobSchedule {
             name: GithubRateLimitLoggingJob.name(),
-            // Every 15 minutes
-            schedule: Schedule::from_str("* */15 * * * * *").unwrap(),
+            // Every 2 minutes
+            schedule: Schedule::from_str("* */2 * * * * *").unwrap(),
             metadata: serde_json::Value::Null,
         },
         JobSchedule {
