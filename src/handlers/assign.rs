@@ -1124,7 +1124,11 @@ pub(super) async fn handle_command(
             } // we are done
             Err(AssignmentError::InvalidAssignee) => {
                 return Err(anyhow::anyhow!(
-                    "Cannot assign `{to_assign}` (invalid assignee)."
+                    r#"Cannot assign `{to_assign}` (invalid assignee).
+
+@{to_assign} Please comment `@{} claim` to assign yourself to this issue.
+"#,
+                    ctx.username
                 ));
             }
             Err(e) => return Err(e.into()),
