@@ -322,6 +322,37 @@ async fn block_user_agents(req: Request<axum::body::Body>, next: Next) -> Respon
     next.run(req).await
 }
 
+fn github_thread_url(path: &str) -> Option<Url> {
+    let path = path.strip_prefix("/gh-comments/")?;
+    let parts: Vec<&str> = path.split('/').collect();
+
+    let (owner, repo, thread_type, number) = match parts.as_slice() {
+        [owner, repo, "pull", number] => (*owner, *repo, "pull", *number),
+
+        [owner, repo, "issues", number] => (*owner, *repo, "issues", *number),
+
+        [owner, repo, number] => (*owner, *repo, "issues", *number),
+        _ => return None,
+    };
+
+    if owner.is_empty()
+        || repo.is_empty()
+        || number.is_empty()
+        || !number.bytes().all(|b| b.is_ascii_digit())
+    {
+        return None;
+    }
+
+    let mut github_url = Url::parse("https://github.com").ok()?;
+
+    github_url
+        .path_segments_mut()
+        .ok()?
+        .extend([owner, repo, thread_type, number]);
+
+    Some(github_url)
+}
+
 /// Check if out GitHub rate limits are too low, reject the request if that's the case
 async fn block_if_github_ratelimit_too_low(
     State(ctx): State<Arc<Context>>,
@@ -341,6 +372,14 @@ async fn block_if_github_ratelimit_too_low(
     };
 
     if rl.graphql.remaining < 750 || rl.core.remaining < 750 {
+        if let Some(github_url) = github_thread_url(req.uri().path()) {
+            let html = format!(
+                "Low GitHub rate limit. Core functionality preserved; try again later. \
+                In the meantime, you can use \
+                <a href=\"{github_url}\">GitHub's comment interface</a>."
+            );
+            return (StatusCode::TOO_MANY_REQUESTS, Html(html)).into_response();
+        }
         return (
             StatusCode::TOO_MANY_REQUESTS,
             "Low GitHub rate limit. Core functionality preserved; try again later.",
@@ -457,4 +496,49 @@ async fn main() -> anyhow::Result<()> {
     let addr = ([0, 0, 0, 0], port).into();
     run_server(addr).await.context("Failed to run the server")?;
     Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::github_thread_url;
+
+    #[test]
+    fn github_thread_url_for_pull_request() {
+        let url = github_thread_url("/gh-comments/rust-lang/rust/pull/123");
+
+        assert_eq!(
+            url.unwrap().as_str(),
+            "https://github.com/rust-lang/rust/pull/123"
+        );
+    }
+
+    #[test]
+    fn github_thread_url_for_issue() {
+        let url = github_thread_url("/gh-comments/rust-lang/rust/issues/123");
+
+        assert_eq!(
+            url.unwrap().as_str(),
+            "https://github.com/rust-lang/rust/issues/123"
+        );
+    }
+
+    #[test]
+    fn github_thread_url_for_legacy_issue_route() {
+        let url = github_thread_url("/gh-comments/rust-lang/rust/123");
+
+        assert_eq!(
+            url.unwrap().as_str(),
+            "https://github.com/rust-lang/rust/issues/123"
+        );
+    }
+
+    #[test]
+    fn github_thread_url_rejects_unrelated_path() {
+        assert!(github_thread_url("/gha-logs/rust-lang/rust/123").is_none());
+    }
+
+    #[test]
+    fn github_thread_url_rejects_invalid_issue_number() {
+        assert!(github_thread_url("/gh-comments/rust-lang/rust/pull/abc").is_none());
+    }
 }
