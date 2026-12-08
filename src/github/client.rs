@@ -13,7 +13,7 @@ use std::time::{Duration, SystemTime};
 use tracing as log;
 use url::Url;
 
-use crate::github::{IssueRepository, REPOS_WITH_GITHUB_APP_AUTH};
+use crate::github::{IssueRepository, REPOS_WITHOUT_GITHUB_APP_AUTH};
 use crate::jobs::Job;
 use crate::utils::UrlExt;
 use bytes::Bytes;
@@ -218,21 +218,25 @@ impl GithubClient {
             .map(|r| r.url().clone());
         let auth = match (url, &self.app_auth) {
             (Some(url), Some(auth)) => {
-                let found_opt_in_repo = match repo {
+                let found_opt_out_repo = match repo {
                     Some(repo) => {
-                        REPOS_WITH_GITHUB_APP_AUTH.contains(&repo.full_repo_name().as_str())
+                        REPOS_WITHOUT_GITHUB_APP_AUTH.contains(&repo.full_repo_name().as_str())
                     }
-                    None => REPOS_WITH_GITHUB_APP_AUTH
-                        .iter()
-                        .any(|r| url.path().contains(*r)),
+                    None => REPOS_WITHOUT_GITHUB_APP_AUTH.iter().any(|r| {
+                        // Add the trailing slash, to avoid matching e.g. a
+                        // `rust-lang/rust-clippy/foo` URL with `rust-lang/rust` repo.
+                        let path = format!("{r}/");
+                        url.path().contains(&path)
+                    }),
                 };
-                if found_opt_in_repo {
-                    // We found an opt-in repo, use Github App auth for it
-                    auth
-                } else {
+                if found_opt_out_repo {
+                    // We found an opt-out repo, use PAT auth for it
                     &self.auth
+                } else {
+                    auth
                 }
             }
+            // Still keep PAT as the fallback auth, for now
             _ => &self.auth,
         };
 
