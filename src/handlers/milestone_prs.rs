@@ -70,10 +70,7 @@ pub(super) async fn handle(ctx: &Context, event: &Event) -> anyhow::Result<()> {
     };
 
     // Fetch the version from the upstream repository.
-    let Some(version) = get_version_standalone(&ctx.github, &commit.sha).await? else {
-        log::error!("could not find the version of {merge_sha:?}");
-        return Ok(());
-    };
+    let version = get_version_standalone(&ctx.github, &commit.sha).await?;
 
     if !version.starts_with("1.") && version.len() < 8 {
         log::error!("Weird version {version:?} for {merge_sha:?}");
@@ -151,10 +148,7 @@ async fn find_merged_prs(commit: &GithubCommit) -> anyhow::Result<Vec<u64>> {
     Ok(prs)
 }
 
-async fn get_version_standalone(
-    gh: &GithubClient,
-    merge_sha: &str,
-) -> anyhow::Result<Option<String>> {
+async fn get_version_standalone(gh: &GithubClient, merge_sha: &str) -> anyhow::Result<String> {
     // Get the literal contents of the `src/version` file in rust-lang/rust
     // at the `merge_sha` commit.
     let url = gh.raw_url_with_segments(&["rust-lang", "rust", merge_sha, "src", "version"]);
@@ -165,20 +159,17 @@ async fn get_version_standalone(
 
     match resp.status() {
         StatusCode::OK => {}
-        // Don't treat a 404 as a failure, we'll try another way to retrieve the version.
-        StatusCode::NOT_FOUND => return Ok(None),
         status => anyhow::bail!(
             "unexpected status code {status} while retrieving src/version for {merge_sha}"
         ),
     }
 
-    Ok(Some(
-        resp.text()
-            .await
-            .with_context(|| format!("deserializing src/version for {merge_sha}"))?
-            .trim()
-            .to_string(),
-    ))
+    Ok(resp
+        .text()
+        .await
+        .with_context(|| format!("deserializing src/version for {merge_sha}"))?
+        .trim()
+        .to_string())
 }
 
 async fn milestone_submodules(
