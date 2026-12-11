@@ -404,18 +404,6 @@ pub(crate) struct AutolabelConfig {
     pub(crate) labels: HashMap<String, AutolabelLabelConfig>,
 }
 
-impl AutolabelConfig {
-    pub(crate) fn get_by_trigger(&self, trigger: &str) -> Vec<(&str, &AutolabelLabelConfig)> {
-        let mut results = Vec::new();
-        for (label, cfg) in &self.labels {
-            if cfg.trigger_labels.iter().any(|l| l == trigger) {
-                results.push((label.as_str(), cfg));
-            }
-        }
-        results
-    }
-}
-
 #[derive(PartialEq, Eq, Debug, Clone, serde::Deserialize)]
 #[serde(deny_unknown_fields)]
 pub(crate) struct AutolabelLabelConfig {
