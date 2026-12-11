@@ -2189,7 +2189,7 @@ dependencies = [
 [[package]]
 name = "rust_team_data"
 version = "1.0.0"
-source = "git+https://github.com/rust-lang/team#84af2b293307b33c462bdcd3ed3eeae17d4e8ace"
+source = "git+https://github.com/rust-lang/team#b9bdd83cc6d6cd62f11e98de02e88a37c62b7ab8"
 dependencies = [
  "indexmap",
  "serde",
