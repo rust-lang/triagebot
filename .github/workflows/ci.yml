@@ -9,9 +9,6 @@ on:
 
 permissions: {}
 
-env:
-  AWS_ACCESS_KEY_ID: AKIA46X5W6CZEAQSMRH7
-
 jobs:
   test:
     name: Test
@@ -40,38 +37,57 @@ jobs:
   deploy:
     name: Deploy
     runs-on: ubuntu-latest
+    environment: production
+    permissions:
+      id-token: write # Required for OIDC authentication to AWS
     concurrency:
       # Ensure that we do not deploy things in the merge group concurrently
       group: ${{ github.event_name == 'merge_group' && 'deploy' || github.sha }}
       cancel-in-progress: false
     needs: [ test ]
-    # We want to build the Docker image on the default branch to prime CI cache
+    # We want to build the Docker image also on the default branch to prime CI cache
     if: ${{ github.event_name == 'merge_group' || github.event_name == 'push' }}
     steps:
       - name: Checkout the source code
         uses: actions/checkout@v6
+        with:
+          persist-credentials: false
+
+      - name: Configure AWS credentials
+        if: github.event_name == 'merge_group'
+        uses: aws-actions/configure-aws-credentials@cbe3b392738ccf3f987d68400dafcf4b0624a56c # v6.2.4
+        with:
+          role-to-assume: TODO
+          aws-region: TODO
+
+      - name: Login to Amazon ECR
+        if: github.event_name == 'merge_group'
+        id: login-ecr
+        uses: aws-actions/amazon-ecr-login@03f1aad4c6c7ffd436567f42f9384779290529bd # v2.1.7
 
       - uses: docker/setup-buildx-action@v3
-      - name: Build the Docker image
+
+      - name: Build and tag the Docker image
         uses: docker/build-push-action@v6
+        env:
+          REGISTRY: ${{ steps.login-ecr.outputs.registry }}
+          REPOSITORY: TODO
+          IMAGE_TAG: latest
         with:
           context: .
           cache-from: type=gha
           cache-to: type=gha,mode=max
-          tags: triagebot
-          load: true
+          tags: ${{ env.REGISTRY }}/${{ env.REPOSITORY }}:${{ env.IMAGE_TAG }}
+          # Only push when actually deploying
+          push: ${{ github.event_name == 'merge_group' }}
 
-      - name: Deploy to production
+      - name: Kick ECS to deploy new version
         if: github.event_name == 'merge_group'
-        uses: rust-lang/simpleinfra/github-actions/upload-docker-image@master
-        with:
-          image: triagebot
-          repository: rust-triagebot
-          region: us-west-1
-          redeploy_ecs_cluster: rust-ecs-prod
-          redeploy_ecs_service: triagebot
-          aws_access_key_id: "${{ env.AWS_ACCESS_KEY_ID }}"
-          aws_secret_access_key: "${{ secrets.AWS_SECRET_ACCESS_KEY }}"
+        shell: bash
+        run: |
+          aws ecs update-service --service TODO --cluster TODO --force-new-deployment
+          # Poll every 15 seconds until a successful state has been reached. Fail after 40 failed checks.
+          aws ecs wait services-stable --services TODO --cluster TODO
 
   # Summary job for the merge queue.
   # ALL THE PREVIOUS JOBS NEED TO BE ADDED TO THE `needs` SECTION OF THIS JOB!
