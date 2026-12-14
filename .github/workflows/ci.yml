@@ -57,8 +57,8 @@ jobs:
         if: github.event_name == 'merge_group'
         uses: aws-actions/configure-aws-credentials@cbe3b392738ccf3f987d68400dafcf4b0624a56c # v6.2.4
         with:
-          role-to-assume: TODO
-          aws-region: TODO
+          role-to-assume: arn:aws:iam::890664054962:role/ci--rust-lang--triagebot
+          aws-region: us-west-1
 
       - name: Login to Amazon ECR
         if: github.event_name == 'merge_group'
@@ -70,8 +70,8 @@ jobs:
       - name: Build and tag the Docker image
         uses: docker/build-push-action@v6
         env:
-          REGISTRY: ${{ steps.login-ecr.outputs.registry }}
-          REPOSITORY: TODO
+          REGISTRY: ${{ steps.login-ecr.outputs.registry || 'localhost' }}
+          REPOSITORY: rust-triagebot
           IMAGE_TAG: latest
         with:
           context: .
@@ -85,9 +85,9 @@ jobs:
         if: github.event_name == 'merge_group'
         shell: bash
         run: |
-          aws ecs update-service --service TODO --cluster TODO --force-new-deployment
+          aws ecs update-service --service triagebot --cluster rust-ecs-prod --force-new-deployment
           # Poll every 15 seconds until a successful state has been reached. Fail after 40 failed checks.
-          aws ecs wait services-stable --services TODO --cluster TODO
+          aws ecs wait services-stable --services triagebot --cluster rust-ecs-prod
 
   # Summary job for the merge queue.
   # ALL THE PREVIOUS JOBS NEED TO BE ADDED TO THE `needs` SECTION OF THIS JOB!
