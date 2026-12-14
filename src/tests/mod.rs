@@ -55,6 +55,7 @@ impl TestContext {
             String::from_utf8(config.get_password().unwrap().to_vec()).unwrap(),
             match &config.get_hosts()[0] {
                 Host::Tcp(host) => host,
+                #[cfg(unix)]
                 Host::Unix(_) =>
                     panic!("Unix sockets in Postgres connection string are not supported"),
             },
