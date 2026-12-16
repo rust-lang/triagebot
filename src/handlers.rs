@@ -14,6 +14,7 @@ use tracing as log;
 use url::Url;
 
 mod assign;
+mod autocomment;
 mod autolabel;
 mod backport;
 mod bot_pull_requests;
@@ -373,6 +374,7 @@ macro_rules! issue_handlers {
 issue_handlers! {
     assign,
     autolabel,
+    autocomment,
     backport,
     issue_links,
     major_change,
