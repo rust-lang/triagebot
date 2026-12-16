@@ -2,7 +2,7 @@ name: CI
 on:
   pull_request: { }
   merge_group: { }
-  # We only run this on push to the default branch to prime CI cache
+  # Warm the caches on the default branch.
   push:
     branches:
       - main
@@ -34,76 +34,74 @@ jobs:
       - name: Check formatting
         run: cargo fmt --all --check
 
+  warm-cache:
+    name: Warm Docker cache
+    runs-on: ubuntu-latest
+    needs: [ test ]
+    if: github.event_name == 'push'
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - uses: docker/setup-buildx-action@f87e5991a6d7451dcb8d9637bfbc97413f497069 # v4.4.1
+
+      - uses: docker/build-push-action@c3c9e263c25d99ce0380d002d59b67737d91b0dc # v7.4.0
+        with:
+          context: .
+          cache-from: type=gha
+          cache-to: type=gha,mode=max
+          outputs: type=cacheonly
+
   deploy:
     name: Deploy
     runs-on: ubuntu-latest
+    needs: [ test ]
+    if: github.event_name == 'merge_group'
     environment: production
     permissions:
       id-token: write # Required for OIDC authentication to AWS
-    concurrency:
-      # Ensure that we do not deploy things in the merge group concurrently
-      group: ${{ github.event_name == 'merge_group' && 'deploy' || github.sha }}
-      cancel-in-progress: false
-    needs: [ test ]
-    # We want to build the Docker image also on the default branch to prime CI cache
-    if: ${{ github.event_name == 'merge_group' || github.event_name == 'push' }}
+    concurrency: deploy
     steps:
-      - name: Checkout the source code
-        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
 
       - name: Configure AWS credentials
-        if: github.event_name == 'merge_group'
         uses: aws-actions/configure-aws-credentials@dc15517bef6b1d2dbba9c6871a971c61ecfbc08e # v6.3.2
         with:
           role-to-assume: arn:aws:iam::890664054962:role/ci--rust-lang--triagebot
           aws-region: us-west-1
 
       - name: Login to Amazon ECR
-        if: github.event_name == 'merge_group'
         id: login-ecr
         uses: aws-actions/amazon-ecr-login@4e2d8e39d7a39068ab482ed3757ebcfbe06f5e47 # v2.2.1
 
       - uses: docker/setup-buildx-action@f87e5991a6d7451dcb8d9637bfbc97413f497069 # v4.4.1
 
-      - name: Build and tag the Docker image
+      - name: Build and push the Docker image
         uses: docker/build-push-action@c3c9e263c25d99ce0380d002d59b67737d91b0dc # v7.4.0
-        env:
-          REGISTRY: ${{ steps.login-ecr.outputs.registry || 'localhost' }}
-          REPOSITORY: rust-triagebot
-          IMAGE_TAG: latest
         with:
           context: .
           cache-from: type=gha
           cache-to: type=gha,mode=max
-          tags: ${{ env.REGISTRY }}/${{ env.REPOSITORY }}:${{ env.IMAGE_TAG }}
-          # Only push when actually deploying
-          push: ${{ github.event_name == 'merge_group' }}
+          tags: ${{ steps.login-ecr.outputs.registry }}/rust-triagebot:latest
+          push: true
 
-      - name: Kick ECS to deploy new version
-        if: github.event_name == 'merge_group'
+      - name: Deploy to ECS
         shell: bash
         run: |
           aws ecs update-service --service triagebot --cluster rust-ecs-prod --force-new-deployment
-          # Poll every 15 seconds until a successful state has been reached. Fail after 40 failed checks.
           aws ecs wait services-stable --services triagebot --cluster rust-ecs-prod
 
-  # Summary job for the merge queue.
-  # ALL THE PREVIOUS JOBS NEED TO BE ADDED TO THE `needs` SECTION OF THIS JOB!
+  # Include every job above in the merge queue check.
   ci:
-    needs: [ test, deploy ]
-    # We need to ensure this job does *not* get skipped if its dependencies fail,
-    # because a skipped job is considered a success by GitHub. So we have to
-    # overwrite `if:`. We use `!cancelled()` to ensure the job does still not get run
-    # when the workflow is canceled manually.
+    needs: [ test, warm-cache, deploy ]
+    # Check failures even when some jobs were skipped.
     if: ${{ !cancelled() }}
     runs-on: ubuntu-latest
     steps:
-      # Manually check the status of all dependencies. `if: failure()` does not work.
       - name: Conclusion
         run: |
-          # Print the dependent jobs to see them in the CI log
           jq -C <<< '${{ toJson(needs) }}'
-          # Check if all jobs that we depend on (in the needs array) were successful.
           jq --exit-status 'all(.result == "success" or .result == "skipped")' <<< '${{ toJson(needs) }}'
