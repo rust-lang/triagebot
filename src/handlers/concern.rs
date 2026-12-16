@@ -96,9 +96,9 @@ pub(super) async fn handle_command(
             }
         }
         ConcernCommand::Resolve { title } => {
-            match find_concern_to_resolve(&concern_data.concerns, &title) {
-                ResolveMatch::Found(index) => {
-                    concern_data.concerns[index].status = ConcernStatus::Resolved {
+            match find_concern_to_resolve(&mut concern_data.concerns, &title) {
+                ResolveMatch::Found(concern) => {
+                    concern.status = ConcernStatus::Resolved {
                         comment_url: comment_url.to_string(),
                     };
                 }
@@ -171,34 +171,33 @@ pub(super) async fn handle_command(
 }
 
 #[derive(Debug, PartialEq, Eq)]
-enum ResolveMatch {
-    Found(usize),
+enum ResolveMatch<'a> {
+    Found(&'a mut Concern),
     Ambiguous(Vec<String>),
     NotFound,
 }
 
-fn find_concern_to_resolve(concerns: &[Concern], title: &str) -> ResolveMatch {
-    let active = || {
-        concerns
-            .iter()
-            .enumerate()
-            .filter(|(_, c)| matches!(c.status, ConcernStatus::Active))
-    };
+fn find_concern_to_resolve<'a>(concerns: &'a mut [Concern], title: &str) -> ResolveMatch<'a> {
+    let is_active = |c: &Concern| matches!(c.status, ConcernStatus::Active);
 
-    if let Some((index, c)) = concerns.iter().enumerate().find(|(_, c)| c.title == title) {
-        return match c.status {
-            ConcernStatus::Active => ResolveMatch::Found(index),
-            ConcernStatus::Resolved { .. } => ResolveMatch::NotFound,
+    if let Some(index) = concerns.iter().position(|c| c.title == title) {
+        return if is_active(&concerns[index]) {
+            ResolveMatch::Found(&mut concerns[index])
+        } else {
+            ResolveMatch::NotFound
         };
     }
 
-    let matches: Vec<_> = active()
-        .filter(|(_, c)| c.title.starts_with(title))
+    let matches: Vec<usize> = concerns
+        .iter()
+        .enumerate()
+        .filter(|(_, c)| is_active(c) && c.title.starts_with(title))
+        .map(|(index, _)| index)
         .collect();
     match matches.as_slice() {
         [] => ResolveMatch::NotFound,
-        [(index, _)] => ResolveMatch::Found(*index),
-        _ => ResolveMatch::Ambiguous(matches.iter().map(|(_, c)| c.title.clone()).collect()),
+        [index] => ResolveMatch::Found(&mut concerns[*index]),
+        _ => ResolveMatch::Ambiguous(matches.iter().map(|&i| concerns[i].title.clone()).collect()),
     }
 }
 
@@ -326,25 +325,25 @@ fn concern(title: &str, resolved: bool) -> Concern {
 
 #[test]
 fn resolve_prefers_exact_match() {
-    let concerns = &[concern("perf", false), concern("perf regressions", false)];
+    let concerns = &mut [concern("perf", false), concern("perf regressions", false)];
     assert_eq!(
         find_concern_to_resolve(concerns, "perf"),
-        ResolveMatch::Found(0)
+        ResolveMatch::Found(&mut concern("perf", false))
     );
 }
 
 #[test]
 fn resolve_unique_prefix() {
-    let concerns = &[concern("perf regressions", false), concern("naming", false)];
+    let concerns = &mut [concern("perf regressions", false), concern("naming", false)];
     assert_eq!(
         find_concern_to_resolve(concerns, "perf"),
-        ResolveMatch::Found(0)
+        ResolveMatch::Found(&mut concern("perf regressions", false))
     );
 }
 
 #[test]
 fn resolve_ambiguous_prefix() {
-    let concerns = &[
+    let concerns = &mut [
         concern("perf regressions", false),
         concern("perf on windows", false),
     ];
@@ -359,19 +358,19 @@ fn resolve_ambiguous_prefix() {
 
 #[test]
 fn resolve_ignores_resolved_concerns() {
-    let concerns = &[
+    let concerns = &mut [
         concern("perf old", true),
         concern("perf regressions", false),
     ];
     assert_eq!(
         find_concern_to_resolve(concerns, "perf"),
-        ResolveMatch::Found(1)
+        ResolveMatch::Found(&mut concern("perf regressions", false))
     );
 }
 
 #[test]
 fn resolve_exact_match_already_resolved() {
-    let concerns = &[concern("perf", true), concern("perf regressions", false)];
+    let concerns = &mut [concern("perf", true), concern("perf regressions", false)];
     assert_eq!(
         find_concern_to_resolve(concerns, "perf"),
         ResolveMatch::NotFound
@@ -380,7 +379,7 @@ fn resolve_exact_match_already_resolved() {
 
 #[test]
 fn resolve_not_found() {
-    let concerns = &[concern("naming", false), concern("perf", true)];
+    let concerns = &mut [concern("naming", false), concern("perf", true)];
     assert_eq!(
         find_concern_to_resolve(concerns, "perf"),
         ResolveMatch::NotFound
