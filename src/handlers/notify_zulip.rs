@@ -273,7 +273,7 @@ pub(super) async fn handle_input(
             let recipients = &mut event.issue.assignees.clone();
             recipients.push(event.issue.user.clone());
 
-            let mut msgs_send = 0;
+            let mut msgs_sent = vec![];
 
             for msg in msgs {
                 let msg = msg.replace("{number}", &event.issue.number.to_string());
@@ -288,14 +288,17 @@ pub(super) async fn handle_input(
                 .send(&ctx.zulip)
                 .await;
 
-                if let Err(err) = req {
-                    log::error!("Failed to send notification to Zulip {err}");
-                } else {
-                    msgs_send += 1;
+                match req {
+                    Err(err) => {
+                        log::error!("Failed to send notification to Zulip {err}");
+                    }
+                    Ok(res) => {
+                        msgs_sent.push(res);
+                    }
                 }
             }
 
-            if msgs_send > 0
+            if msgs_sent.len() > 0
                 && let Some(github_comment) = &github_comment
             {
                 let github_comment =
@@ -310,6 +313,19 @@ pub(super) async fn handle_input(
                     let message = format!("[{pin_message}]({})", recipient.url(&ctx.zulip));
                     if let Err(err) = pin_to_body(ctx, &event.issue, &needle, message).await {
                         log::error!("failed to edit PR description: {err}");
+                    }
+                }
+
+                // If the Github issue has been closed with success, we can mark as resolved the Zulip thread.
+                if matches!(input.notification_type, NotificationType::Closed(_))
+                    && let Some(message_sent) = msgs_sent.first()
+                {
+                    if let Err(err) = ctx
+                        .zulip
+                        .resolve_topic(message_sent.message_id, &config.topic)
+                        .await
+                    {
+                        log::error!("failed to resolve zulip topic `{}`: {err}", &config.topic)
                     }
                 }
             }
