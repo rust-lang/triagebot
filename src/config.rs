@@ -73,6 +73,7 @@ define_config! {
     lock: LockConfig,
     close: CloseConfig,
     autolabel: AutolabelConfig,
+    autocomment: AutocommentConfig,
     notify_zulip: NotifyZulipConfig,
     github_releases: GitHubReleasesConfig,
     review_submitted: ReviewSubmittedConfig,
@@ -433,6 +434,21 @@ pub(crate) struct AutolabelLabelConfig {
     pub(crate) new_draft: bool,
     #[serde(default)]
     pub(crate) pr_merged: bool,
+}
+
+#[derive(PartialEq, Eq, Debug, Clone, serde::Deserialize)]
+pub(crate) struct AutocommentConfig {
+    #[serde(flatten)]
+    pub(crate) configs: HashMap<String, AutocommentConfigConfig>,
+}
+
+#[derive(PartialEq, Eq, Debug, Clone, serde::Deserialize)]
+#[serde(deny_unknown_fields)]
+pub(crate) struct AutocommentConfigConfig {
+    pub(crate) comment: String,
+    pub(crate) trigger_labels: Vec<String>,
+    #[serde(default)]
+    pub(crate) exclude_labels: Vec<String>,
 }
 
 #[derive(PartialEq, Eq, Debug, Clone, serde::Deserialize)]
@@ -1113,6 +1129,7 @@ mod tests {
                 lock: Some(LockConfig {}),
                 close: Some(CloseConfig {}),
                 autolabel: None,
+                autocomment: None,
                 notify_zulip: None,
                 github_releases: None,
                 review_submitted: None,
@@ -1270,6 +1287,7 @@ mod tests {
                 lock: None,
                 close: None,
                 autolabel: None,
+                autocomment: None,
                 notify_zulip: None,
                 github_releases: None,
                 review_submitted: None,
@@ -1530,6 +1548,35 @@ Multi text body with ${mcp_issue} and ${mcp_title}
                             new_issue: false,
                             new_draft: false,
                             pr_merged: true,
+                        },
+                    );
+                    hm
+                }
+            })
+        );
+    }
+
+    #[test]
+    fn autocomment() {
+        let config = r#"
+            [autocomment.foo-config]
+            comment = """
+This is a comment.
+"""
+            trigger_labels = ["foo"]
+        "#;
+        let config = toml::from_str::<Config>(&config).unwrap();
+        assert_eq!(
+            config.autocomment,
+            Some(AutocommentConfig {
+                configs: {
+                    let mut hm = HashMap::new();
+                    hm.insert(
+                        "foo-config".to_string(),
+                        AutocommentConfigConfig {
+                            comment: "This is a comment.\n".to_string(),
+                            trigger_labels: vec!["foo".to_string()],
+                            exclude_labels: vec![],
                         },
                     );
                     hm
