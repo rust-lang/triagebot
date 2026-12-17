@@ -96,16 +96,27 @@ pub(super) async fn handle_command(
             }
         }
         ConcernCommand::Resolve { title } => {
-            let mut matches = concern_data
-                .concerns
-                .iter_mut()
-                .filter(|c| c.title.starts_with(&title));
-
-            // Only resolve a concern if there is no ambiguity
-            if let (Some(c), None) = (matches.next(), matches.next()) {
-                c.status = ConcernStatus::Resolved {
-                    comment_url: comment_url.to_string(),
-                };
+            match find_concern_to_resolve(&mut concern_data.concerns, &title) {
+                ResolveMatch::Found(concern) => {
+                    concern.status = ConcernStatus::Resolved {
+                        comment_url: comment_url.to_string(),
+                    };
+                }
+                ResolveMatch::Ambiguous(titles) => {
+                    let titles = titles
+                        .iter()
+                        .map(|t| format!("`{t}`"))
+                        .collect::<Vec<_>>()
+                        .join(", ");
+                    return user_error!(format!(
+                        "Multiple active concerns start with `{title}`: {titles}. Please use a unique prefix of the concern title, or its whole title."
+                    ));
+                }
+                ResolveMatch::NotFound => {
+                    return user_error!(format!(
+                        "No active concern with the given `{title}` prefix found."
+                    ));
+                }
             }
         }
     }
@@ -163,6 +174,34 @@ pub(super) async fn handle_command(
     Ok(())
 }
 
+#[derive(Debug, PartialEq, Eq)]
+enum ResolveMatch<'a> {
+    Found(&'a mut Concern),
+    Ambiguous(Vec<String>),
+    NotFound,
+}
+
+fn find_concern_to_resolve<'a>(concerns: &'a mut [Concern], title: &str) -> ResolveMatch<'a> {
+    let mut active: Vec<&'a mut Concern> = concerns
+        .iter_mut()
+        .filter(|c| matches!(c.status, ConcernStatus::Active))
+        .collect();
+
+    if let Some(index) = active.iter().position(|c| c.title == title) {
+        return ResolveMatch::Found(active.swap_remove(index));
+    }
+
+    let mut matches: Vec<&'a mut Concern> = active
+        .into_iter()
+        .filter(|c| c.title.starts_with(title))
+        .collect();
+    match matches.len() {
+        0 => ResolveMatch::NotFound,
+        1 => ResolveMatch::Found(matches.remove(0)),
+        _ => ResolveMatch::Ambiguous(matches.into_iter().map(|c| c.title.clone()).collect()),
+    }
+}
+
 fn markdown_content(concerns: &[Concern], bot: &str) -> String {
     if concerns.is_empty() {
         return String::new();
@@ -216,26 +255,30 @@ fn markdown_content(concerns: &[Concern], bot: &str) -> String {
     md
 }
 
-#[test]
-fn simple_markdown_content() {
-    let concerns = &[
-        Concern {
-            title: "This is my concern about concern".to_string(),
-            status: ConcernStatus::Active,
-            comment_url: "https://github.com/fake-comment-1234".to_string(),
-        },
-        Concern {
-            title: "This is a resolved concern".to_string(),
-            status: ConcernStatus::Resolved {
-                comment_url: "https://github.com/fake-comment-8888".to_string(),
-            },
-            comment_url: "https://github.com/fake-comment-4561".to_string(),
-        },
-    ];
+#[cfg(test)]
+mod tests {
+    use super::*;
 
-    assert_eq!(
-        markdown_content(concerns, "rustbot"),
-        r#"
+    #[test]
+    fn simple_markdown_content() {
+        let concerns = &[
+            Concern {
+                title: "This is my concern about concern".to_string(),
+                status: ConcernStatus::Active,
+                comment_url: "https://github.com/fake-comment-1234".to_string(),
+            },
+            Concern {
+                title: "This is a resolved concern".to_string(),
+                status: ConcernStatus::Resolved {
+                    comment_url: "https://github.com/fake-comment-8888".to_string(),
+                },
+                comment_url: "https://github.com/fake-comment-4561".to_string(),
+            },
+        ];
+
+        assert_eq!(
+            markdown_content(concerns, "rustbot"),
+            r#"
 > [!CAUTION]
 > # Concerns (1 active)
 >
@@ -244,22 +287,22 @@ fn simple_markdown_content() {
 >
 > *Managed by `@rustbot`—see [help](https://forge.rust-lang.org/triagebot/concern.html) for details.*
 "#
-    );
-}
+        );
+    }
 
-#[test]
-fn resolved_concerns_markdown_content() {
-    let concerns = &[Concern {
-        title: "This is a resolved concern".to_string(),
-        status: ConcernStatus::Resolved {
-            comment_url: "https://github.com/fake-comment-8888".to_string(),
-        },
-        comment_url: "https://github.com/fake-comment-4561".to_string(),
-    }];
+    #[test]
+    fn resolved_concerns_markdown_content() {
+        let concerns = &[Concern {
+            title: "This is a resolved concern".to_string(),
+            status: ConcernStatus::Resolved {
+                comment_url: "https://github.com/fake-comment-8888".to_string(),
+            },
+            comment_url: "https://github.com/fake-comment-4561".to_string(),
+        }];
 
-    assert_eq!(
-        markdown_content(concerns, "rustbot"),
-        r#"
+        assert_eq!(
+            markdown_content(concerns, "rustbot"),
+            r#"
 > [!NOTE]
 > # Concerns (0 active)
 >
@@ -267,5 +310,74 @@ fn resolved_concerns_markdown_content() {
 >
 > *Managed by `@rustbot`—see [help](https://forge.rust-lang.org/triagebot/concern.html) for details.*
 "#
-    );
+        );
+    }
+
+    fn concern(title: &str, resolved: bool) -> Concern {
+        Concern {
+            title: title.to_string(),
+            comment_url: "https://github.com/fake-comment".to_string(),
+            status: if resolved {
+                ConcernStatus::Resolved {
+                    comment_url: "https://github.com/fake-resolve".to_string(),
+                }
+            } else {
+                ConcernStatus::Active
+            },
+        }
+    }
+
+    #[test]
+    fn resolve_prefers_exact_match() {
+        let concerns = &mut [concern("perf", false), concern("perf regressions", false)];
+        assert_eq!(
+            find_concern_to_resolve(concerns, "perf"),
+            ResolveMatch::Found(&mut concern("perf", false))
+        );
+    }
+
+    #[test]
+    fn resolve_unique_prefix() {
+        let concerns = &mut [concern("perf regressions", false), concern("naming", false)];
+        assert_eq!(
+            find_concern_to_resolve(concerns, "perf"),
+            ResolveMatch::Found(&mut concern("perf regressions", false))
+        );
+    }
+
+    #[test]
+    fn resolve_ambiguous_prefix() {
+        let concerns = &mut [
+            concern("perf regressions", false),
+            concern("perf on windows", false),
+        ];
+        assert_eq!(
+            find_concern_to_resolve(concerns, "perf"),
+            ResolveMatch::Ambiguous(vec![
+                "perf regressions".to_string(),
+                "perf on windows".to_string()
+            ])
+        );
+    }
+
+    #[test]
+    fn resolve_ignores_resolved_concerns() {
+        let concerns = &mut [
+            concern("perf old", true),
+            concern("perf regressions", false),
+        ];
+        assert_eq!(
+            find_concern_to_resolve(concerns, "perf"),
+            ResolveMatch::Found(&mut concern("perf regressions", false))
+        );
+    }
+
+    #[test]
+    fn resolve_skips_resolved_exact_match() {
+        let concerns = &mut [concern("perf", true), concern("perf2", false)];
+        assert_eq!(
+            find_concern_to_resolve(concerns, "perf"),
+            ResolveMatch::Found(&mut concern("perf2", false))
+        );
+    }
 }
