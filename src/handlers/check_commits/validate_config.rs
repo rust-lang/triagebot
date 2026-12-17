@@ -86,7 +86,7 @@ fn validate_parsed_config(config: &Config) -> Result<(), String> {
     }
 
     // Validate patterns everywhere we allow glob matching
-    let validate_pattern =
+    let validate_path_pattern =
         |pat: &str, location: &str| match ModifiedPathMatcher::validate_entry(&pat) {
             Ok(()) => Ok(()),
             Err(PathMatcherError::Glob(err)) => {
@@ -104,10 +104,21 @@ fn validate_parsed_config(config: &Config) -> Result<(), String> {
             }
         };
 
+    // Validate patterns everywhere we allow glob matching
+    let validate_glob_pattern = |pat: &str, location: &str| match globset::Glob::new(pat) {
+        Ok(_glob) => Ok(()),
+        Err(err) => {
+            return Err(format!(
+                "Invalid `triagebot.toml`:\n\
+                    {location} has an invalid glob syntax: {err}"
+            ));
+        }
+    };
+
     if let Some(mentions) = &config.mentions {
         for (entry, cfg @ MentionsEntryConfig { type_, .. }) in &mentions.entries {
             if type_ == &MentionsEntryType::Filename {
-                validate_pattern(entry, &format!("`[mentions.\"{entry}\"]`"))?;
+                validate_path_pattern(entry, &format!("`[mentions.\"{entry}\"]`"))?;
                 if !cfg.trigger_files.is_empty() {
                     return Err(format!(
                         "Invalid `triagebot.toml`:\n\
@@ -117,7 +128,7 @@ fn validate_parsed_config(config: &Config) -> Result<(), String> {
                 }
             }
             for file in &cfg.trigger_files {
-                validate_pattern(
+                validate_path_pattern(
                     file,
                     &format!("`[mentions.\"{entry}\"] trigger_files \"{file}\"`"),
                 )?;
@@ -128,24 +139,35 @@ fn validate_parsed_config(config: &Config) -> Result<(), String> {
     if let Some(autolabel) = &config.autolabel {
         for (_label, cfg) in &autolabel.labels {
             for pat in &cfg.trigger_files {
-                validate_pattern(pat, &format!("`autolabel.trigger_files` item `{pat}`"))?;
+                validate_path_pattern(pat, &format!("`autolabel.trigger_files` item `{pat}`"))?;
+            }
+        }
+    }
+
+    if let Some(autocomment) = &config.autocomment {
+        for (_name, cfg) in &autocomment.configs {
+            for pat in &cfg.trigger_labels {
+                validate_glob_pattern(pat, &format!("`autocomment.trigger_labels` item `{pat}`"))?;
+            }
+            for pat in &cfg.exclude_labels {
+                validate_glob_pattern(pat, &format!("`autocomment.exclude_labels` item `{pat}`"))?;
             }
         }
     }
 
     if let Some(rendered_link) = &config.rendered_link {
         for pat in &rendered_link.trigger_files {
-            validate_pattern(pat, &format!("`rendered_link.trigger_files` item `{pat}`"))?;
+            validate_path_pattern(pat, &format!("`rendered_link.trigger_files` item `{pat}`"))?;
         }
 
         for pat in &rendered_link.exclude_files {
-            validate_pattern(pat, &format!("`rendered_link.exclude_files` item `{pat}`"))?;
+            validate_path_pattern(pat, &format!("`rendered_link.exclude_files` item `{pat}`"))?;
         }
     }
 
     if let Some(large_pull_requests) = &config.large_pull_requests {
         for pat in &large_pull_requests.exclude_files {
-            validate_pattern(
+            validate_path_pattern(
                 pat,
                 &format!("`large_pull_requests.exclude_files` item `{pat}`"),
             )?;
