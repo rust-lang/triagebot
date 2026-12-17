@@ -14,7 +14,6 @@ use super::repos::{GitHubUser, Milestone, Repository};
 use super::utils::{Selection, opt_string};
 use crate::errors::{AssignmentError, UserError};
 use crate::github::GithubCommit;
-use crate::interactions::HELP;
 use crate::num;
 
 /// An issue or pull request.
@@ -820,13 +819,11 @@ impl Issue {
         struct PostComment<'a> {
             body: &'a str,
         }
-
-        let body = format!("{body}\n*{HELP}*");
         let comments_url = self
             .repository()
             .url(client, ["issues", num!(self.number), "comments"]);
         let comment = client
-            .json(client.post(comments_url).json(&PostComment { body: &body }))
+            .json(client.post(comments_url).json(&PostComment { body }))
             .await
             .context("failed to post comment")?;
         Ok(comment)

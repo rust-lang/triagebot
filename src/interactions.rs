@@ -34,6 +34,7 @@ impl<'a> ErrorComment<'a> {
         writeln!(body, "**Error**: {message}")?;
         writeln!(body)?;
         writeln!(body, "*{REPORT_TO}*")?;
+        writeln!(body, "> {HELP}")?;
         Ok(body)
     }
 
