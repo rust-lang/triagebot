@@ -7,6 +7,13 @@ if you find something helpful!
 
 [forge]: https://forge.rust-lang.org/triagebot/index.html
 
+## LLM policy
+
+This repository follows the same [LLM usage policy] as `rust-lang/rust`. Please read it before using LLM
+assistance when contributing (PRs or otherwise).
+
+[LLM usage policy]: https://forge.rust-lang.org/policies/llm-usage.html
+
 ## How triagebot works
 
 Triagebot consists of a webserver with several endpoints.
