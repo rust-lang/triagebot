@@ -1,5 +1,5 @@
 use crate::{
-    config::AutolabelConfig,
+    config::{AutolabelConfig, AutolabelLabelConfig},
     github::{IssuesAction, IssuesEvent, Label},
     handlers::Context,
     utils::ModifiedPathMatcher,
@@ -184,7 +184,7 @@ pub(super) async fn parse_input(
         let mut autolabels = Vec::new();
         let applied_label = &label.name;
 
-        'outer: for (label, config) in config.get_by_trigger(applied_label) {
+        'outer: for (label, config) in labels_triggered_by(config, applied_label) {
             let exclude_patterns =
                 config
                     .exclude_labels
@@ -227,6 +227,37 @@ pub(super) async fn parse_input(
     Ok(None)
 }
 
+/// Returns the autolabel rules that the newly applied label triggers.
+///
+/// Each entry in `trigger_labels` is a glob pattern, so `D-*` matches every
+/// `D-` label. A plain label name only matches itself.
+fn labels_triggered_by<'a>(
+    config: &'a AutolabelConfig,
+    applied_label: &str,
+) -> Vec<(&'a str, &'a AutolabelLabelConfig)> {
+    config
+        .labels
+        .iter()
+        .filter(|(_, cfg)| {
+            cfg.trigger_labels
+                .iter()
+                .any(|pattern| trigger_matches(pattern, applied_label))
+        })
+        .map(|(label, cfg)| (label.as_str(), cfg))
+        .collect()
+}
+
+fn trigger_matches(pattern: &str, applied_label: &str) -> bool {
+    match globset::Glob::new(pattern) {
+        Ok(glob) => glob.compile_matcher().is_match(applied_label),
+        Err(error) => {
+            log::error!("invalid glob pattern in trigger_labels: {error}");
+            // Keep the old exact-match behavior for a pattern that is not a valid glob.
+            pattern == applied_label
+        }
+    }
+}
+
 pub(super) async fn handle_input(
     ctx: &Context,
     _config: &AutolabelConfig,
@@ -246,4 +277,98 @@ pub(super) async fn handle_input(
         .context("failed to remove labels from the issue")?;
 
     Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::labels_triggered_by;
+    use crate::config::AutolabelConfig;
+
+    fn config(toml: &str) -> AutolabelConfig {
+        toml::from_str(toml).unwrap()
+    }
+
+    fn triggered(config: &AutolabelConfig, applied_label: &str) -> Vec<String> {
+        let mut labels: Vec<String> = labels_triggered_by(config, applied_label)
+            .into_iter()
+            .map(|(label, _)| label.to_string())
+            .collect();
+        labels.sort();
+        labels
+    }
+
+    #[test]
+    fn exact_trigger_label() {
+        let config = config(
+            r#"
+            [T-compiler]
+            trigger_labels = ["A-diagnostics"]
+            "#,
+        );
+        assert_eq!(triggered(&config, "A-diagnostics"), ["T-compiler"]);
+        assert!(triggered(&config, "A-diagnostics-extra").is_empty());
+        assert!(triggered(&config, "A-diag").is_empty());
+    }
+
+    #[test]
+    fn glob_trigger_label() {
+        let config = config(
+            r#"
+            [A-diagnostics]
+            trigger_labels = ["D-*"]
+            "#,
+        );
+        assert_eq!(triggered(&config, "D-confusing"), ["A-diagnostics"]);
+        assert_eq!(
+            triggered(&config, "D-newcomer-roadblock"),
+            ["A-diagnostics"]
+        );
+        assert!(triggered(&config, "A-diagnostics").is_empty());
+        assert!(triggered(&config, "d-confusing").is_empty());
+    }
+
+    #[test]
+    fn several_rules_match() {
+        let config = config(
+            r#"
+            [A-diagnostics]
+            trigger_labels = ["D-*"]
+
+            [T-compiler]
+            trigger_labels = ["D-confusing", "A-lints"]
+
+            [T-libs]
+            trigger_labels = ["A-io"]
+            "#,
+        );
+        assert_eq!(
+            triggered(&config, "D-confusing"),
+            ["A-diagnostics", "T-compiler"]
+        );
+        assert_eq!(triggered(&config, "A-lints"), ["T-compiler"]);
+        assert!(triggered(&config, "A-docs").is_empty());
+    }
+
+    #[test]
+    fn invalid_glob_falls_back_to_exact_match() {
+        let config = config(
+            r#"
+            [needs-triage]
+            trigger_labels = ["A-[broken"]
+            "#,
+        );
+        assert_eq!(triggered(&config, "A-[broken"), ["needs-triage"]);
+        assert!(triggered(&config, "A-b").is_empty());
+    }
+
+    #[test]
+    fn no_trigger_labels() {
+        let config = config(
+            r#"
+            [needs-relnotes-triage]
+            pr_merged = true
+            "#,
+        );
+        assert!(triggered(&config, "relnotes").is_empty());
+    }
 }
