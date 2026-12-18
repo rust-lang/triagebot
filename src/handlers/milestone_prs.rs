@@ -1,8 +1,8 @@
 use crate::{
-    github::{Event, GithubClient, IssuesAction, IssuesEvent},
+    github::{Event, GithubClient, GithubCommit, IssuesAction, IssuesEvent},
     handlers::Context,
 };
-use anyhow::Context as _;
+use anyhow::{Context as _, bail};
 use futures::stream::{self, StreamExt};
 use regex::Regex;
 use reqwest::StatusCode;
@@ -43,24 +43,50 @@ pub(super) async fn handle(ctx: &Context, event: &Event) -> anyhow::Result<()> {
         return Ok(());
     };
 
-    // Fetch the version from the upstream repository.
-    let Some(version) = get_version_standalone(&ctx.github, merge_sha).await? else {
-        log::error!("could not find the version of {merge_sha:?}");
+    let Some(commit) = ctx.github.rust_commit(merge_sha).await else {
+        log::error!(
+            "rust-lang/rust#{}: merge commit {merge_sha} doesn't exist",
+            e.issue.number
+        );
         return Ok(());
     };
+
+    if !is_auto_merge_commit(&commit) {
+        // Only handle bors auto merges, as otherwise it's hard to get a correct version
+        return Ok(());
+    }
+
+    // Get the list of PRs merged in a given auto merge (that could be a rollup)
+    let merged_prs = match find_merged_prs(&commit).await {
+        Ok(v) => v,
+        Err(err) => {
+            log::error!(
+                "rust-lang/rust#{}: couldn't parse commit message of {merge_sha}: {err}",
+                e.issue.number
+            );
+
+            return Ok(());
+        }
+    };
+
+    // Fetch the version from the upstream repository.
+    let version = get_version_standalone(&ctx.github, &commit.sha).await?;
 
     if !version.starts_with("1.") && version.len() < 8 {
         log::error!("Weird version {version:?} for {merge_sha:?}");
         return Ok(());
     }
 
-    // Associate this merged PR with the version it merged into.
-    //
-    // Note that this should work for rollup-merged PRs too. It will *not*
-    // auto-update when merging a beta-backport, for example, but that seems
-    // fine; we can manually update without too much trouble in that case, and
-    // eventually automate it separately.
-    e.issue.set_milestone(&ctx.github, &version).await?;
+    let milestone = ctx
+        .github
+        .get_or_create_milestone("rust-lang/rust", &version, "open")
+        .await?;
+
+    for pr in merged_prs {
+        ctx.github
+            .set_milestone("rust-lang/rust", &milestone, pr)
+            .await?;
+    }
 
     milestone_submodules(&ctx.github, e, &version).await?;
     milestone_josh_subtrees(&ctx.github, e, &version).await?;
@@ -68,10 +94,63 @@ pub(super) async fn handle(ctx: &Context, event: &Event) -> anyhow::Result<()> {
     Ok(())
 }
 
-async fn get_version_standalone(
-    gh: &GithubClient,
-    merge_sha: &str,
-) -> anyhow::Result<Option<String>> {
+/// If the given commit is an auto merge, gets the list of PRs merged in said auto merge.
+async fn find_merged_prs(commit: &GithubCommit) -> anyhow::Result<Vec<u64>> {
+    if !is_auto_merge_commit(&commit) {
+        return Ok(Vec::new());
+    }
+
+    let mut prs = Vec::new();
+    let msg = &commit.commit.message;
+
+    // Parse "Auto merge of #165579 - Zalathar:rollup-LUhUZ7X, r=Zalathar"
+    if let Some(m) = msg.strip_prefix("Auto merge of #")
+        && let Some(num_end) = m.find(" - ")
+        && let Ok(num) = m[..num_end].parse()
+    {
+        prs.push(num);
+    } else {
+        bail!("failed to parse auto merge pr number")
+    }
+
+    // Parse:
+    //
+    // Auto merge of #165579 - Zalathar:rollup-LUhUZ7X, r=Zalathar
+    //
+    // Rollup of 15 pull requests
+    //
+    // Successful merges:
+    //
+    //  - #165037 (Drop array elements in order after a partial move)
+    // ...
+    if msg
+        .lines()
+        .nth(2)
+        .is_some_and(|l| l.starts_with("Rollup of "))
+    {
+        let Some(start) = msg.find("Successful merges:\n\n") else {
+            bail!("failed to find successful merges")
+        };
+
+        for num in msg[start..]
+            .lines()
+            .filter_map(|l| l.strip_prefix(" - rust-lang/rust#"))
+            .filter_map(|l| l.split_once(" ").map(|(n, _)| n))
+        {
+            if let Ok(num) = num.parse() {
+                prs.push(num);
+            } else {
+                bail!("couldn't parse rolled up pr's number")
+            }
+        }
+    }
+
+    Ok(prs)
+}
+
+async fn get_version_standalone(gh: &GithubClient, merge_sha: &str) -> anyhow::Result<String> {
+    // Get the literal contents of the `src/version` file in rust-lang/rust
+    // at the `merge_sha` commit.
     let url = gh.raw_url_with_segments(&["rust-lang", "rust", merge_sha, "src", "version"]);
     let resp = gh
         .send_req_raw(gh.get(url))
@@ -80,20 +159,17 @@ async fn get_version_standalone(
 
     match resp.status() {
         StatusCode::OK => {}
-        // Don't treat a 404 as a failure, we'll try another way to retrieve the version.
-        StatusCode::NOT_FOUND => return Ok(None),
         status => anyhow::bail!(
             "unexpected status code {status} while retrieving src/version for {merge_sha}"
         ),
     }
 
-    Ok(Some(
-        resp.text()
-            .await
-            .with_context(|| format!("deserializing src/version for {merge_sha}"))?
-            .trim()
-            .to_string(),
-    ))
+    Ok(resp
+        .text()
+        .await
+        .with_context(|| format!("deserializing src/version for {merge_sha}"))?
+        .trim()
+        .to_string())
 }
 
 async fn milestone_submodules(
@@ -303,6 +379,14 @@ async fn milestone_josh_subtree(
     }
 
     Ok(())
+}
+
+fn is_bors_commit(c: &GithubCommit) -> bool {
+    c.commit.author.name.as_deref() == Some("bors")
+}
+
+fn is_auto_merge_commit(c: &GithubCommit) -> bool {
+    is_bors_commit(c) && c.commit.message.starts_with("Auto merge of")
 }
 
 #[test]
