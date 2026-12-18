@@ -3,6 +3,7 @@
 use anyhow::Context as _;
 use axum::Router;
 use axum::body::Body;
+use axum::error_handling::HandleErrorLayer;
 use axum::extract::State;
 use axum::http::HeaderName;
 use axum::middleware::{self, Next};
@@ -14,7 +15,10 @@ use std::{env, net::SocketAddr, sync::Arc};
 use throttle_kit::{ClientIpConfig, InMemoryBackend, IpNet, Quota};
 use tokio::sync::RwLock;
 use tokio::{task, time};
-use tower::ServiceBuilder;
+use tower::buffer::BufferLayer;
+use tower::limit::RateLimitLayer;
+use tower::load_shed::LoadShedLayer;
+use tower::{BoxError, ServiceBuilder};
 use tower_http::catch_panic::CatchPanicLayer;
 use tower_http::compression::CompressionLayer;
 use tower_http::request_id::{MakeRequestUuid, PropagateRequestIdLayer, SetRequestIdLayer};
@@ -156,6 +160,14 @@ async fn run_server(addr: SocketAddr) -> anyhow::Result<()> {
         trusted_header: Some(HeaderName::from_static("x-forwarded-for")),
     };
 
+    let global_limit = ServiceBuilder::new()
+        .layer(HandleErrorLayer::new(|_: BoxError| async {
+            StatusCode::SERVICE_UNAVAILABLE
+        }))
+        .layer(BufferLayer::new(32)) // RateLimit isn't Clone; axum needs Clone, BufferLayer is Clone
+        .layer(LoadShedLayer::new()) // reject instead of queueing
+        .layer(RateLimitLayer::new(10, Duration::from_secs(30)));
+
     const REQUEST_ID_HEADER: &str = "x-request-id";
     const X_REQUEST_ID: HeaderName = HeaderName::from_static(REQUEST_ID_HEADER);
 
@@ -221,6 +233,7 @@ async fn run_server(addr: SocketAddr) -> anyhow::Result<()> {
             "/gh-comments/{owner}/{repo}/pull/{pr}",
             get(triagebot::gh_comments::gh_comments),
         )
+        .layer(global_limit)
         .layer(
             throttle_kit::RateLimitLayer::new(quota_config, InMemoryBackend::new())
                 .with_client_ip(clientip_config),
