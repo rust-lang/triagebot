@@ -83,7 +83,8 @@ impl TestContext {
         );
         let team_api = TeamClient::new_from_env();
         let ctx = Context {
-            github,
+            github: github.clone(),
+            github_aux: github,
             zulip,
             team: team_api,
             host_url: "https://triagebot.com".parse().unwrap(),

@@ -39,7 +39,7 @@ pub async fn gh_changes_since(
     };
 
     let pr = ctx
-        .github
+        .github_aux
         .pull_request(&issue_repo, pr_num)
         .await
         .context("could not get the pull request details")?;
@@ -65,7 +65,7 @@ r##"<!DOCTYPE html>
     if oldbase == newbase {
         // No, try finding if only new commits have been added by trying to finding the oldhead between oldbase..newhead
         let cmp = ctx
-            .github
+            .github_aux
             .compare(&issue_repo, oldbase, newhead)
             .await
             .with_context(|| format!("unable to fetch the comparaison between the oldhead ({oldhead}) and newhead ({newhead})"))?;
