@@ -67,7 +67,7 @@ pub async fn gha_logs(
 
         let job_and_tree_roots = async {
             let job = ctx
-                .github
+                .github_aux
                 .workflow_run_job(&repo, log_id)
                 .await
                 .with_context(|| format!("unable to fetch the job details for log {log_id}"))?;
@@ -80,7 +80,7 @@ pub async fn gha_logs(
             // the JS so they can be escaped and concatenated into a regex OR pattern
             // (e.g., `compiler/rustc_ast|tests/ui|src/version`) which is used in the JS regex.
             let mut root_trees = ctx
-                .github
+                .github_aux
                 .repo_git_trees(&repo, &job.head_sha)
                 .await
                 .context("unable to fetch git tree for the repository")?;
@@ -92,7 +92,7 @@ pub async fn gha_logs(
             let roots_trees: Vec<_> = root_trees
                 .tree
                 .iter()
-                .map(|t| async { ctx.github.repo_git_trees(&repo, &t.sha).await })
+                .map(|t| async { ctx.github_aux.repo_git_trees(&repo, &t.sha).await })
                 .collect();
 
             // Join all futures and fail fast if one of them returns an error
@@ -127,7 +127,7 @@ pub async fn gha_logs(
 
         let logs = async {
             let logs = ctx
-                .github
+                .github_aux
                 .raw_job_logs(&repo, log_id)
                 .await
                 .with_context(|| format!("unable to get the raw logs for log {log_id}"))?;

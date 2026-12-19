@@ -79,7 +79,7 @@ pub async fn gh_comments(
         let start = Instant::now();
 
         let mut issue_with_comments = ctx
-            .github
+            .github_aux
             .issue_with_comments(&owner, &repo, issue_id)
             .await
             .context("unable to fetch the issue/pull request and its comments")?;
