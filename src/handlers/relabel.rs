@@ -37,10 +37,23 @@ pub(super) async fn handle_command(
     // if any alias matches, extract the alias config (RelabelAliasConfig) and build a new RelabelCommand.
     let new_input = config.retrieve_command_from_alias(input);
 
+    // Compute the labels to add and remove
+    let (mut to_add, to_remove) = compute_label_deltas(&new_input.0);
+    to_add.retain(|l| !issue.contains_label(l));
+
+    let to_validate: Vec<String> = to_add
+        .iter()
+        .chain(to_remove.iter().filter(|l| !issue.contains_label(l)))
+        .map(|l| l.name.clone())
+        .collect();
+    issue.get_validated_labels(&ctx.github, to_validate).await?;
+
+    let is_member = is_member(&event.user(), &ctx.team).await;
+
     // Check label authorization for the current user
-    for delta in &new_input.0 {
-        let name = delta.label() as &str;
-        let err = match check_filter(name, config, is_member(&event.user(), &ctx.team).await) {
+    for label in to_add.iter().chain(to_remove.iter()) {
+        let name = &label.name;
+        let err = match check_filter(name, config, is_member) {
             Ok(CheckFilterResult::Allow) => None,
             Ok(CheckFilterResult::Deny) => {
                 Some(format!("Label {name} can only be set by Rust team members"))
@@ -58,25 +71,22 @@ pub(super) async fn handle_command(
         }
     }
 
-    // Compute the labels to add and remove
-    let (to_add, to_remove) = compute_label_deltas(&new_input.0);
-
     // Add labels
     issue
-        .add_labels(&ctx.github, to_add.clone())
+        .post_validated_labels(&ctx.github, to_add.iter().map(|l| l.name.clone()).collect())
         .await
         .context("failed to add labels to the issue")?;
 
     // Remove labels
     issue
-        .remove_labels(&ctx.github, to_remove.clone())
+        .remove_labels(&ctx.github, to_remove)
         .await
         .context("failed to remove labels from the issue")?;
 
     Ok(())
 }
 
-#[derive(Debug, PartialEq, Eq)]
+#[derive(Debug, PartialEq, Eq, Clone, Copy)]
 enum TeamMembership {
     Member,
     Outsider,

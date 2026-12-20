@@ -311,31 +311,11 @@ impl Issue {
         Ok(())
     }
 
-    pub async fn add_labels(
+    pub async fn get_validated_labels(
         &self,
         client: &GithubClient,
-        labels: Vec<Label>,
-    ) -> anyhow::Result<()> {
-        log::info!("add_labels: {} +{:?}", self.global_id(), labels);
-        // POST /repos/:owner/:repo/issues/:number/labels
-        // repo_url = https://api.github.com/repos/Codertocat/Hello-World
-        let url = self
-            .repository()
-            .url(client, ["issues", num!(self.number), "labels"]);
-
-        // Don't try to add labels already present on this issue.
-        let labels = labels
-            .into_iter()
-            .filter(|l| !self.contains_label(l))
-            .map(|l| l.name)
-            .collect::<Vec<_>>();
-
-        log::info!("add_labels: {} filtered to {:?}", self.global_id(), labels);
-
-        if labels.is_empty() {
-            return Ok(());
-        }
-
+        labels: Vec<String>,
+    ) -> anyhow::Result<Vec<String>> {
         let mut unknown_labels = vec![];
         let mut known_labels = vec![];
         for label in labels {
@@ -352,19 +332,61 @@ impl Issue {
             }
             .into());
         }
+        Ok(known_labels)
+    }
+
+    pub async fn post_validated_labels(
+        &self,
+        client: &GithubClient,
+        validated_labels: Vec<String>,
+    ) -> anyhow::Result<()> {
+        // POST /repos/:owner/:repo/issues/:number/labels
+        // repo_url = https://api.github.com/repos/Codertocat/Hello-World
+        let url = self
+            .repository()
+            .url(client, ["issues", num!(self.number), "labels"]);
 
         #[derive(serde::Serialize)]
         struct LabelsReq {
             labels: Vec<String>,
         }
 
+        if validated_labels.is_empty() {
+            return Ok(());
+        }
+
         client
             .send_req(client.post(url).json(&LabelsReq {
-                labels: known_labels,
+                labels: validated_labels,
             }))
             .await
             .context("failed to add labels")?;
+        Ok(())
+    }
 
+    pub async fn add_labels(
+        &self,
+        client: &GithubClient,
+        labels: Vec<Label>,
+    ) -> anyhow::Result<()> {
+        log::info!("add_labels: {} +{:?}", self.global_id(), labels);
+
+        // Don't try to add labels already present on this issue.
+        let labels = labels
+            .into_iter()
+            .filter(|l| !self.contains_label(l))
+            .map(|l| l.name)
+            .collect::<Vec<_>>();
+
+        if labels.is_empty() {
+            return Ok(());
+        }
+
+        log::info!("add_labels: {} filtered to {:?}", self.global_id(), labels);
+
+        let validated_labels = self.get_validated_labels(client, labels).await?;
+
+        self.post_validated_labels(client, validated_labels).await?;
         Ok(())
     }
 
