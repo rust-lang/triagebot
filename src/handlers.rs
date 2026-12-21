@@ -53,7 +53,13 @@ mod undraft_comment;
 mod view_all_comments_link;
 
 pub struct Context {
+    /// Main GitHub client used for most GitHub API requests.
     pub github: GithubClient,
+    /// Auxiliary GitHub client used for GitHub requests that can be relatively easily
+    /// spammed from the outside world, e.g. GitHub log viewer.
+    /// This can use a different set of credentials, so that exhausting its rate limit does not
+    /// affect the primary functionality of triagebot.
+    pub github_aux: GithubClient,
     pub zulip: ZulipClient,
     pub team: TeamClient,
     /// URL under which triagebot is accessible.

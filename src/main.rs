@@ -27,6 +27,7 @@ use tracing::{self as log, info_span};
 use triagebot::crates_io::CratesIoApi;
 use triagebot::gh_comments::{GH_COMMENTS_CACHE_CAPACITY_BYTES, GitHubCommentsCache};
 use triagebot::gha_logs::{GHA_LOGS_CACHE_CAPACITY_BYTES, GitHubActionLogsCache};
+use triagebot::github::app_auth_from_env;
 use triagebot::handlers::Context;
 use triagebot::handlers::pr_tracking::{
     RepositoryWorkqueueMap, ReviewerWorkqueue, get_review_tracked_repositories, load_workqueue,
@@ -43,6 +44,11 @@ const BANNED_USER_AGENTS: &[&str] = &["meta-webindexer/1.1", "Nexus 5 Build/MRA5
 
 async fn run_server(addr: SocketAddr) -> anyhow::Result<()> {
     let gh = github::GithubClient::new_from_env();
+    let gh_aux = if let Some(auth) = app_auth_from_env("GITHUB_AUX") {
+        gh.clone().with_auth(auth)
+    } else {
+        gh.clone()
+    };
     let zulip = ZulipClient::new_from_env();
     let team_api = TeamClient::new_from_env();
 
@@ -120,6 +126,7 @@ async fn run_server(addr: SocketAddr) -> anyhow::Result<()> {
         host_url,
         db: pool,
         github: gh,
+        github_aux: gh_aux,
         team: team_api,
         octocrab: oc,
         workqueue_map,

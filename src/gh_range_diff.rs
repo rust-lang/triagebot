@@ -58,7 +58,10 @@ pub async fn gh_range_diff(
         repository: repo.to_string(),
     };
 
-    let gh_repo = ctx.github.repository(&format!("{owner}/{repo}")).await?;
+    let gh_repo = ctx
+        .github_aux
+        .repository(&format!("{owner}/{repo}"))
+        .await?;
 
     // Determine the oldbase and get the comparison for the old diff
     let old = async {
@@ -75,7 +78,7 @@ pub async fn gh_range_diff(
         // patches won't be correct, but we only care about the merge base commit which
         // is always correct no matter the order.
         let oldbase = ctx
-            .github
+            .github_aux
             .compare(&issue_repo, &gh_repo.default_branch, oldhead)
             .await
             .context("failed to retrive the comparison between newhead and oldhead")?
@@ -84,7 +87,7 @@ pub async fn gh_range_diff(
 
         // Get the comparison between the oldbase..oldhead
         let old = ctx
-            .github
+            .github_aux
             .compare(&issue_repo, &oldbase, oldhead)
             .await
             .with_context(|| {
@@ -100,7 +103,7 @@ pub async fn gh_range_diff(
         //
         // See the comment above on old for more details.
         let newbase = ctx
-            .github
+            .github_aux
             .compare(&issue_repo, &gh_repo.default_branch, newhead)
             .await
             .context("failed to retrive the comparison between the default branch and newhead")?
@@ -109,7 +112,7 @@ pub async fn gh_range_diff(
 
         // Get the comparison between the newbase..newhead
         let new = ctx
-            .github
+            .github_aux
             .compare(&issue_repo, &newbase, newhead)
             .await
             .with_context(|| {
@@ -168,7 +171,7 @@ pub async fn gh_ranges_diff(
 
     // Get the comparison between the oldbase..oldhead
     let old = async {
-        ctx.github
+        ctx.github_aux
             .compare(&issue_repo, oldbaseref, oldheadref)
             .await
             .with_context(|| {
@@ -178,7 +181,7 @@ pub async fn gh_ranges_diff(
 
     // Get the comparison between the newbase..newhead
     let new = async {
-        ctx.github
+        ctx.github_aux
             .compare(&issue_repo, newbaseref, newheadref)
             .await
             .with_context(|| {

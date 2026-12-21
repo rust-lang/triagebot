@@ -36,19 +36,28 @@ pub(crate) fn default_issue_repository() -> IssueRepository {
 const TRIAGEBOT_USER_AGENT: &str = "rust-lang-triagebot";
 
 /// Finds an optional Github App token in the user's environment.
-fn default_app_auth_from_env() -> Option<GithubAuth> {
+/// Looks for environment variables with the given `prefix`.
+pub fn app_auth_from_env(prefix: &str) -> Option<GithubAuth> {
+    let app_id_var = format!("{prefix}_APP_ID");
+    let app_private_key_var = format!("{prefix}_APP_PRIVATE_KEY");
+    let app_installation_id_var = format!("{prefix}_APP_INSTALLATION_ID");
+
     match (
-        std::env::var("GITHUB_APP_ID"),
-        std::env::var("GITHUB_APP_PRIVATE_KEY"),
-        std::env::var("GITHUB_APP_INSTALLATION_ID"),
+        std::env::var(&app_id_var),
+        std::env::var(&app_private_key_var),
+        std::env::var(&app_installation_id_var),
     ) {
         (Ok(app_id), Ok(private_key), Ok(installation_id)) => {
-            let app_id: u64 = app_id.parse().expect("GITHUB_APP_ID must be a number");
+            let app_id: u64 = app_id
+                .parse()
+                .unwrap_or_else(|e| panic!("{app_id_var} must be a number: {e:?}"));
             let installation_id: u64 = installation_id
                 .parse()
-                .expect("GITHUB_APP_INSTALLATION_ID must be a number");
+                .unwrap_or_else(|e| panic!("{app_installation_id_var} must be a number: {e:?}"));
             let key = jsonwebtoken::EncodingKey::from_rsa_pem(private_key.as_bytes())
-                .expect("GITHUB_APP_PRIVATE_KEY must be a valid RSA PEM key");
+                .unwrap_or_else(|e| {
+                    panic!("{app_private_key_var} must be a valid RSA PEM key: {e:?}")
+                });
             tracing::info!(
                 "Using GitHub App (app={app_id}, installation={installation_id}) for GitHub authentication"
             );
@@ -155,7 +164,7 @@ impl GithubClient {
         GithubClient {
             client: Client::new(),
             auth,
-            app_auth: default_app_auth_from_env(),
+            app_auth: app_auth_from_env("GITHUB"),
             api_url,
             graphql_url,
             raw_url,
@@ -182,6 +191,17 @@ impl GithubClient {
             )
             .expect("couldn't parse GITHUB_RAW_URL"),
         )
+    }
+
+    /// Set the authentication of this client so that it only uses the given app auth.
+    pub fn with_auth(self, auth: GithubAuth) -> Self {
+        Self {
+            // Override any pre-existing app auth, so that it does not interfere with the given
+            // auth.
+            app_auth: None,
+            auth,
+            ..self
+        }
     }
 
     /// Get the ID of the logged in GitHub App, if there is any.
@@ -696,23 +716,31 @@ impl Job for GithubRateLimitLoggingJob {
         ctx: &crate::handlers::Context,
         _metadata: &serde_json::Value,
     ) -> anyhow::Result<()> {
-        let rates = match ctx.github.rate_limit().await {
-            Ok(rates) => rates,
-            Err(err) => {
-                tracing::error!("failed to fetch the current rate limits for Github: {err:?}");
-                return Ok(());
-            }
-        };
+        let clients = [
+            (&ctx.github, "main client"),
+            (&ctx.github_aux, "aux client"),
+        ];
+        for (client, label) in clients {
+            let rates = match client.rate_limit().await {
+                Ok(rates) => rates,
+                Err(err) => {
+                    tracing::error!(
+                        "failed to fetch the current rate limits for Github {label}: {err:?}"
+                    );
+                    return Ok(());
+                }
+            };
 
-        tracing::info!(
-            "Github rate_limit: core={}/{} search={}/{} graphql={}/{}",
-            rates.core.remaining,
-            rates.core.limit,
-            rates.search.remaining,
-            rates.search.limit,
-            rates.graphql.remaining,
-            rates.graphql.limit
-        );
+            tracing::info!(
+                "Github {label} rate_limit: core={}/{} search={}/{} graphql={}/{}",
+                rates.core.remaining,
+                rates.core.limit,
+                rates.search.remaining,
+                rates.search.limit,
+                rates.graphql.remaining,
+                rates.graphql.limit
+            );
+        }
 
         Ok(())
     }
