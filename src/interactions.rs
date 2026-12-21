@@ -11,6 +11,8 @@ use std::fmt::Write;
 pub const REPORT_TO: &str = "Please file an issue on GitHub at [triagebot](https://github.com/rust-lang/triagebot/issues) if there's \
             a problem with this bot, or reach out on [#triagebot](https://rust-lang.zulipchat.com/#narrow/channel/224082-triagebot) on Zulip.";
 
+pub const HELP: &str = "To get more help on how to use this bot, look at [triagebot documentation](https://forge.rust-lang.org/triagebot/index.html).";
+
 pub struct ErrorComment<'a> {
     issue: &'a Issue,
     message: String,
@@ -32,6 +34,7 @@ impl<'a> ErrorComment<'a> {
         writeln!(body, "**Error**: {message}")?;
         writeln!(body)?;
         writeln!(body, "*{REPORT_TO}*")?;
+        writeln!(body, "> {HELP}")?;
         Ok(body)
     }
 
