@@ -17,9 +17,11 @@ use std::fmt;
 pub enum AssignCommand {
     /// Corresponds to `@bot claim`.
     Claim,
+    /// Corresponds to `@bot claim @user`.
+    ClaimUser { username: String },
     /// Corresponds to `@bot release-assignment` or `@bot unclaim`.
     ReleaseAssignment,
-    /// Corresponds to `@bot assign @user` or `@bot claim @user`.
+    /// Corresponds to `@bot assign @user`.
     AssignUser { username: String },
     /// Corresponds to `r? [@]user`.
     RequestReview { name: String },
@@ -60,7 +62,7 @@ impl AssignCommand {
                 && user.starts_with('@')
                 && user.len() != 1
             {
-                return Ok(Some(AssignCommand::AssignUser {
+                return Ok(Some(AssignCommand::ClaimUser {
                     username: user[1..].to_owned(),
                 }));
             }
@@ -167,7 +169,7 @@ mod tests {
     fn test_5() {
         assert_eq!(
             parse("claim @user"),
-            Ok(Some(AssignCommand::AssignUser {
+            Ok(Some(AssignCommand::ClaimUser {
                 username: "user".to_string()
             })),
         );
@@ -185,7 +187,7 @@ mod tests {
     fn test_7() {
         assert_eq!(
             parse("claim @triagebot"),
-            Ok(Some(AssignCommand::AssignUser {
+            Ok(Some(AssignCommand::ClaimUser {
                 username: "triagebot".to_string()
             })),
         );
