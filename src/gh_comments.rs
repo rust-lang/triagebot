@@ -1081,22 +1081,29 @@ fn parse_diff_hunk_and_relevant_lines(
         c
     };
 
-    let mut diff_lines = Vec::from_iter(lines.iter().skip(1).map(|line| {
+    let mut diff_lines = Vec::from_iter(lines.iter().skip(1).filter_map(|line| {
         use {ChangeLineNumber::*, DiffLineNumber::*};
+        // "\ No newline at end of file" is a marker, not a line of the file
+        if line.starts_with('\\') {
+            return None;
+        }
         if let Some(stripped) = line.strip_prefix('+') {
-            DiffLine(Change(Added(next_line(&mut new_count))), stripped)
+            Some(DiffLine(Change(Added(next_line(&mut new_count))), stripped))
         } else if let Some(stripped) = line.strip_prefix('-') {
-            DiffLine(Change(Removed(next_line(&mut old_count))), stripped)
+            Some(DiffLine(
+                Change(Removed(next_line(&mut old_count))),
+                stripped,
+            ))
         } else {
             // Strip a space if it exists, otherwise keep the line as-is
             let stripped = line.strip_prefix(' ').unwrap_or(line);
-            DiffLine(
+            Some(DiffLine(
                 Unchanged {
                     left: next_line(&mut old_count),
                     right: next_line(&mut new_count),
                 },
                 stripped,
-            )
+            ))
         }
     }));
 
@@ -1138,4 +1145,60 @@ fn extract_id_from_github_link(url: &str) -> &str {
 
 fn avatar_extra_class(type_: &str) -> &str {
     if type_ == "Bot" { "avatar-bot" } else { "" }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// Renders each parsed line as "<marker><left line><right line>|<text>".
+    fn rows(lines: Vec<DiffLine<'_>>) -> Vec<String> {
+        let num = |v: Option<usize>| v.map(|v| v.to_string()).unwrap_or_default();
+        lines
+            .into_iter()
+            .map(|DiffLine(n, text)| {
+                let marker = match n {
+                    DiffLineNumber::Change(ChangeLineNumber::Added(_)) => "+",
+                    DiffLineNumber::Change(ChangeLineNumber::Removed(_)) => "-",
+                    DiffLineNumber::Unchanged { .. } => " ",
+                };
+                format!("{marker}{}{}|{text}", num(n.left()), num(n.right()))
+            })
+            .collect()
+    }
+
+    #[test]
+    fn skips_no_newline_marker_after_removed_line() {
+        let hunk = "@@ -1,3 +1,3 @@\n a\n-b\n\\ No newline at end of file\n+c\n d";
+        let range = DiffLineRange::new(None, GitHubDiffSide::Right, None, Some(3));
+        assert_eq!(
+            rows(parse_diff_hunk_and_relevant_lines(hunk, range)),
+            [" 11|a", "-2|b", "+2|c", " 33|d"]
+        );
+    }
+
+    #[test]
+    fn skips_no_newline_marker_when_only_old_side_lacks_newline() {
+        let hunk = "@@ -1,2 +1,3 @@\n a\n-b\n\\ No newline at end of file\n+b\n+c";
+        let range = DiffLineRange::new(None, GitHubDiffSide::Right, None, Some(3));
+        assert_eq!(
+            rows(parse_diff_hunk_and_relevant_lines(hunk, range)),
+            [" 11|a", "-2|b", "+2|b", "+3|c"]
+        );
+    }
+
+    #[test]
+    fn keeps_plain_hunk_unchanged() {
+        let hunk = "@@ -5,4 +5,4 @@ fn foo\n a\n b\n-c\n+d\n e";
+        let range = DiffLineRange::new(
+            Some(GitHubDiffSide::Right),
+            GitHubDiffSide::Right,
+            Some(6),
+            Some(8),
+        );
+        assert_eq!(
+            rows(parse_diff_hunk_and_relevant_lines(hunk, range)),
+            [" 66|b", "-7|c", "+7|d", " 88|e"]
+        );
+    }
 }
