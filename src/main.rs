@@ -324,7 +324,7 @@ async fn block_if_github_ratelimit_too_low(
     req: Request<axum::body::Body>,
     next: Next,
 ) -> Response {
-    let rl = match ctx.github.rate_limit().await {
+    let rl = match ctx.github_aux.rate_limit().await {
         Ok(rl) => rl,
         Err(err) => {
             tracing::error!("couldn't read GitHub rate limit: {err:?}");
