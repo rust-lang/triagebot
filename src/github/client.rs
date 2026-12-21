@@ -196,6 +196,8 @@ impl GithubClient {
     /// Set the authentication of this client so that it only uses the given app auth.
     pub fn with_auth(self, auth: GithubAuth) -> Self {
         Self {
+            // Override any pre-existing app auth, so that it does not interfere with the given
+            // auth.
             app_auth: None,
             auth,
             ..self
@@ -714,23 +716,31 @@ impl Job for GithubRateLimitLoggingJob {
         ctx: &crate::handlers::Context,
         _metadata: &serde_json::Value,
     ) -> anyhow::Result<()> {
-        let rates = match ctx.github.rate_limit().await {
-            Ok(rates) => rates,
-            Err(err) => {
-                tracing::error!("failed to fetch the current rate limits for Github: {err:?}");
-                return Ok(());
-            }
-        };
+        let clients = [
+            (&ctx.github, "main client"),
+            (&ctx.github_aux, "aux client"),
+        ];
+        for (client, label) in clients {
+            let rates = match client.rate_limit().await {
+                Ok(rates) => rates,
+                Err(err) => {
+                    tracing::error!(
+                        "failed to fetch the current rate limits for Github {label}: {err:?}"
+                    );
+                    return Ok(());
+                }
+            };
 
-        tracing::info!(
-            "Github rate_limit: core={}/{} search={}/{} graphql={}/{}",
-            rates.core.remaining,
-            rates.core.limit,
-            rates.search.remaining,
-            rates.search.limit,
-            rates.graphql.remaining,
-            rates.graphql.limit
-        );
+            tracing::info!(
+                "Github {label} rate_limit: core={}/{} search={}/{} graphql={}/{}",
+                rates.core.remaining,
+                rates.core.limit,
+                rates.search.remaining,
+                rates.search.limit,
+                rates.graphql.remaining,
+                rates.graphql.limit
+            );
+        }
 
         Ok(())
     }
