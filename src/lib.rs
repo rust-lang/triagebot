@@ -20,7 +20,6 @@ mod interactions;
 pub mod jobs;
 mod rfcbot;
 pub mod team_data;
-pub mod triage;
 mod utils;
 pub mod zulip;
 

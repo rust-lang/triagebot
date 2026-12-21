@@ -249,8 +249,6 @@ async fn run_server(addr: SocketAddr) -> anyhow::Result<()> {
             "/robots.txt",
             get(|| async { "User-Agent: *\nDisallow: /\n" }),
         )
-        .route("/triage", get(triagebot::triage::index))
-        .route("/triage/{owner}/{repo}", get(triagebot::triage::pulls))
         .route(
             triagebot::gha_logs::ANSI_UP_URL,
             get(triagebot::gha_logs::ansi_up_min_js),
