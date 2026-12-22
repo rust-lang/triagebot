@@ -70,4 +70,4 @@ features = ["builtins"]
 bon = "3"
 
 [profile.release]
-debug = 2
+debug = "line-tables-only"
