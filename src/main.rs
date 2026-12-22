@@ -4,7 +4,6 @@ use anyhow::Context as _;
 use axum::Router;
 use axum::body::Body;
 use axum::error_handling::HandleErrorLayer;
-use axum::extract::State;
 use axum::http::HeaderName;
 use axum::middleware::{self, Next};
 use axum::response::{IntoResponse, Response};
@@ -244,11 +243,7 @@ async fn run_server(addr: SocketAddr) -> anyhow::Result<()> {
         .layer(
             throttle_kit::RateLimitLayer::new(quota_config, InMemoryBackend::new())
                 .with_client_ip(clientip_config),
-        )
-        .layer(middleware::from_fn_with_state(
-            ctx.clone(),
-            block_if_github_ratelimit_too_low,
-        ));
+        );
 
     let app = Router::new()
         .route("/", get(|| async { "Triagebot is awaiting triage." }))
@@ -313,35 +308,6 @@ async fn block_user_agents(req: Request<axum::body::Body>, next: Next) -> Respon
             // Reject immediately with a 403 Forbidden status
             return (StatusCode::FORBIDDEN, "Access Denied: Banned User-Agent. If you think this a mistake, please open an issue at https://github.com/rust-lang/triagebot/issues").into_response();
         }
-    }
-
-    next.run(req).await
-}
-
-/// Check if out GitHub rate limits are too low, reject the request if that's the case
-async fn block_if_github_ratelimit_too_low(
-    State(ctx): State<Arc<Context>>,
-    req: Request<axum::body::Body>,
-    next: Next,
-) -> Response {
-    let rl = match ctx.github_aux.rate_limit().await {
-        Ok(rl) => rl,
-        Err(err) => {
-            tracing::error!("couldn't read GitHub rate limit: {err:?}");
-            return (
-                StatusCode::SERVICE_UNAVAILABLE,
-                "Could not read GitHub rate limit",
-            )
-                .into_response();
-        }
-    };
-
-    if rl.graphql.remaining < 750 || rl.core.remaining < 750 {
-        return (
-            StatusCode::TOO_MANY_REQUESTS,
-            "Low GitHub rate limit. Core functionality preserved; try again later.",
-        )
-            .into_response();
     }
 
     next.run(req).await
