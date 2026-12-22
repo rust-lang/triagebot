@@ -1,5 +1,7 @@
 use reqwest::Client;
-use rust_team_data::v1::{BASE_URL, Crates, People, Repos, Teams, ZulipGroups, ZulipMapping};
+use rust_team_data::v1::{
+    BASE_URL, Crates, People, ReposMetadata, Teams, ZulipGroups, ZulipMapping,
+};
 use serde::de::DeserializeOwned;
 use std::sync::Arc;
 use std::time::{Duration, Instant};
@@ -10,7 +12,7 @@ pub struct TeamClient {
     base_url: String,
     client: Client,
     teams: CachedTeamItem<Teams>,
-    repos: CachedTeamItem<Repos>,
+    repos: CachedTeamItem<ReposMetadata>,
     people: CachedTeamItem<People>,
     zulip_groups: CachedTeamItem<ZulipGroups>,
     zulip_mapping: CachedTeamItem<ZulipMapping>,
@@ -28,7 +30,7 @@ impl TeamClient {
             base_url,
             client: Client::new(),
             teams: CachedTeamItem::new("/teams.json"),
-            repos: CachedTeamItem::new("/repos.json"),
+            repos: CachedTeamItem::new("/repos-metadata.json"),
             people: CachedTeamItem::new("/people.json"),
             zulip_groups: CachedTeamItem::new("/zulip-groups.json"),
             zulip_mapping: CachedTeamItem::new("/zulip-map.json"),
@@ -173,7 +175,7 @@ impl TeamClient {
         self.teams.get(&self.client, &self.base_url).await
     }
 
-    pub async fn repos(&self) -> anyhow::Result<Repos> {
+    pub async fn repos(&self) -> anyhow::Result<ReposMetadata> {
         self.repos.get(&self.client, &self.base_url).await
     }
 
