@@ -7,7 +7,7 @@ on:
     branches:
       - main
 
-permissions: {}
+permissions: { }
 
 jobs:
   test:
@@ -76,7 +76,9 @@ jobs:
         with:
           context: .
           cache-from: type=gha
-          cache-to: type=gha,mode=max
+          # Uploading the cache in the merge queue is waste of time and storage, because the cache
+          # cannot be reused.
+          cache-to: ${{ github.event_name == 'push' && 'type=gha,mode=max' || '' }}
           tags: ${{ env.REGISTRY }}/${{ env.REPOSITORY }}:${{ env.IMAGE_TAG }}
           # Only push when actually deploying
           push: ${{ github.event_name == 'merge_group' }}
