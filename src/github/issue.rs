@@ -570,7 +570,6 @@ impl Issue {
         let repo = self.repository();
         let mut issue_id = client
             .graphql_query(
-                repo,
                 "query($owner:String!, $repo:String!, $issueNum:Int!) {
                     repository(owner: $owner, name: $repo) {
                         issueOrPullRequest(number: $issueNum) {
@@ -610,7 +609,6 @@ impl Issue {
         let repo_id = client.graphql_repo_id(owner, repo).await?;
         client
             .graphql_query(
-                &IssueRepository::new(owner, repo),
                 "mutation ($issueId: ID!, $repoId: ID!) {
                   transferIssue(
                     input: {createLabelsIfMissing: false, issueId: $issueId, repositoryId: $repoId}
@@ -635,7 +633,6 @@ impl Issue {
 
         client
             .graphql_query(
-                self.repository(),
                 "mutation ($pullRequestId: ID!) {
                   enablePullRequestAutoMerge(input: { pullRequestId: $pullRequestId }) {
                     clientMutationId
@@ -656,7 +653,6 @@ impl Issue {
 
         client
             .graphql_query(
-                self.repository(),
                 "mutation ($pullRequestId: ID!) {
                   enqueuePullRequest(input: { pullRequestId: $pullRequestId }) {
                     clientMutationId
@@ -884,7 +880,6 @@ impl Issue {
     ) -> anyhow::Result<()> {
         client
             .graphql_query(
-                self.repository(),
                 "mutation($node_id: ID!, $reason: ReportedContentClassifiers!) {
                     minimizeComment(input: {subjectId: $node_id, classifier: $reason}) {
                         __typename

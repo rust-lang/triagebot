@@ -232,7 +232,7 @@ impl GithubClient {
 
         let url = repo.url(self, ["actions", "jobs", num!(job_id), "logs"]);
         let body = self
-            .send_req_with_limit(self.get(url), MAX_LOG_SIZE_IN_MB, Some(repo))
+            .send_req_with_limit(self.get(url), MAX_LOG_SIZE_IN_MB)
             .await
             .context("failed to retrieve job logs")?;
         Ok(String::from_utf8_lossy(&body).to_string())
@@ -275,7 +275,7 @@ impl GithubClient {
                     .get(url)
                     .header("Accept", "application/vnd.github.diff");
                 let body = self
-                    .send_req_with_limit(req, 16 * 1024 * 1024, Some(repo))
+                    .send_req_with_limit(req, 16 * 1024 * 1024)
                     .await
                     .context("failed to get .diff")?;
 
@@ -416,7 +416,6 @@ impl GithubClient {
     pub async fn graphql_repo_id(&self, owner: &str, repo: &str) -> anyhow::Result<String> {
         let mut repo_id = self
             .graphql_query(
-                &IssueRepository::new(owner, repo),
                 "query($owner:String!, $repo:String!) {
                     repository(owner: $owner, name: $repo) {
                         id
@@ -540,10 +539,6 @@ impl Repository {
                 .into_iter()
                 .chain(segments),
         )
-    }
-
-    pub(crate) fn repo(&self) -> IssueRepository {
-        IssueRepository::new(self.owner(), self.name())
     }
 
     pub fn owner(&self) -> &str {
@@ -936,7 +931,6 @@ impl Repository {
         loop {
             let mut data = client
                 .graphql_query(
-                    &self.repo(),
                     "query($owner:String!, $repo:String!, $after:String) {
                        repository(owner: $owner, name: $repo) {
                          pullRequests(states: OPEN, first: 100, after: $after) {

@@ -130,7 +130,6 @@ impl Repository {
         for _ in 0..3 {
             let mut data = client
                 .graphql_query(
-                    &self.repo(),
                     r#"
 query RecentCommits($name: String!, $owner: String!, $branch: String!, $after: String) {
   repository(name: $name, owner: $owner) {
