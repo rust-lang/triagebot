@@ -269,7 +269,7 @@ async fn handle_command<'a>(
                 id,
             } => unlock_cmd(&ctx, gh_id, organization, repo, *id).await,
             ChatCommand::Work(cmd) => workqueue_commands(&ctx, gh_id, cmd).await,
-            ChatCommand::DocsUpdate => trigger_docs_update(&ctx.zulip, message_data),
+            ChatCommand::DocsUpdate => trigger_docs_update(ctx.clone(), message_data),
             ChatCommand::GoalsPingOwners => goals_ping_owners(ctx.clone(), message_data, gh_id)
                 .await
                 .map(Some),
@@ -360,7 +360,7 @@ async fn handle_command<'a>(
                         .await
                         .map_err(|e| format_err!("Failed to await at this time: {e:?}"))
                 }
-                StreamCommand::DocsUpdate => trigger_docs_update(&ctx.zulip, message_data),
+                StreamCommand::DocsUpdate => trigger_docs_update(ctx.clone(), message_data),
                 StreamCommand::Backport {
                     verb,
                     channel,
@@ -1845,13 +1845,12 @@ async fn goals_ping_owners(
     Ok("Goal owner pings started.".to_string())
 }
 
-fn trigger_docs_update(zulip: &ZulipClient, message: &Message) -> anyhow::Result<Option<String>> {
+fn trigger_docs_update(ctx: Arc<Context>, message: &Message) -> anyhow::Result<Option<String>> {
     let message = message.clone();
     // The default Zulip timeout of 10 seconds can be too short, so process in
     // the background.
-    let zulip = zulip.clone();
     tokio::task::spawn(async move {
-        let response = match docs_update().await {
+        let response = match docs_update(&ctx).await {
             Ok(None) => "No updates found.".to_string(),
             Ok(Some(pr)) => format!("Created docs update PR <{}>", pr.html_url),
             Err(e) => {
@@ -1865,7 +1864,7 @@ fn trigger_docs_update(zulip: &ZulipClient, message: &Message) -> anyhow::Result
             recipient,
             content: &response,
         };
-        if let Err(e) = message.send(&zulip).await {
+        if let Err(e) = message.send(&ctx.zulip).await {
             log::error!("failed to send Zulip response: {e:?}\nresponse was:\n{response}");
         }
     });
