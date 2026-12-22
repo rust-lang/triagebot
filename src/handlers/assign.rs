@@ -3,7 +3,7 @@
 //! This supports several ways for setting issue/PR assignment:
 //!
 //! * `@rustbot assign @gh-user`: Assigns to the given user.
-//! * `@rustbot claim`: Assigns to the comment author.
+//! * `@rustbot claim`: Assigns to the comment author (issues only).
 //! * `@rustbot release-assignment`: Removes the commenter's assignment.
 //! * `r? @user`: Assigns to the given user (PRs only).
 //! * `@rustbot reroll`: Re-run the automatic assignment logic based on PR diff and owner map that
@@ -966,7 +966,11 @@ pub(super) async fn handle_command(
         let teams = ctx.team.teams().await?;
 
         let assignee = match cmd {
-            AssignCommand::Claim => event.user().login.clone(),
+            AssignCommand::Claim | AssignCommand::ClaimUser { .. } => {
+                return user_error!(
+                    "You can only `claim` on issues; to assign yourself as the reviewer, use `r? me`"
+                );
+            }
             AssignCommand::AssignUser { username } => username,
             AssignCommand::ReleaseAssignment => {
                 log::trace!(
@@ -1076,7 +1080,7 @@ pub(super) async fn handle_command(
 
         let to_assign = match cmd {
             AssignCommand::Claim => event.user().login.clone(),
-            AssignCommand::AssignUser { username } => {
+            AssignCommand::AssignUser { username } | AssignCommand::ClaimUser { username } => {
                 if !is_team_member && username != event.user().login {
                     return user_error!("Only Rust team members can assign other users");
                 }
