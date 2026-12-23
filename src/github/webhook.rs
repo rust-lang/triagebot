@@ -12,9 +12,10 @@ use tracing::debug;
 
 pub(crate) mod event;
 
-use crate::github::PullRequestDetails;
+use crate::db::issue_data::IssueData;
+use crate::github::{PullRequestDetails, ReportedContentClassifiers};
 use crate::handlers::HandlerError;
-use crate::interactions::ErrorComment;
+use crate::interactions::{COMMAND_ERRORS_KEY, CommandError, CommandErrorState, ErrorComment};
 use event::*;
 
 /// The name of a webhook event.
@@ -301,9 +302,61 @@ async fn process_payload(
     }
     if !message.is_empty() {
         log::info!("user error: {}", message);
-        if let Some(issue) = event.issue() {
-            let cmnt = ErrorComment::new(issue, message);
-            cmnt.post(&ctx.github).await?;
+    }
+
+    // source is (source_comment_id, is_edit)
+    let source = match &event {
+        Event::IssueComment(e) => match e.action {
+            IssueCommentAction::Created => Some((Some(e.comment.id), false)),
+            IssueCommentAction::Edited if event.has_comment_changed() => {
+                Some((Some(e.comment.id), true))
+            }
+            _ => None,
+        },
+        Event::Issue(e) => match e.action {
+            IssuesAction::Opened => Some((None, false)),
+            IssuesAction::Edited if event.has_comment_changed() => Some((None, true)),
+            _ => None,
+        },
+        Event::Push(_) | Event::Create(_) => None,
+    };
+
+    if let Some(issue) = event.issue() {
+        match source {
+            Some((source_comment_id, is_edit)) if is_edit || !message.is_empty() => {
+                let mut db = ctx.db.get().await;
+                let mut state: IssueData<'_, CommandErrorState> =
+                    IssueData::load(&mut db, issue, COMMAND_ERRORS_KEY).await?;
+
+                if is_edit
+                    && let Some(previous) = state.data.find(source_comment_id).cloned()
+                    && previous.message() != message
+                {
+                    issue
+                        .hide_comment(
+                            &ctx.github,
+                            previous.error_comment_node_id(),
+                            ReportedContentClassifiers::Resolved,
+                        )
+                        .await?;
+                    state.data.remove(source_comment_id);
+                }
+
+                if !message.is_empty() && state.data.find(source_comment_id).is_none() {
+                    let comment = ErrorComment::new(issue, &message).post(&ctx.github).await?;
+                    state.data.push(CommandError::new(
+                        source_comment_id,
+                        message.clone(),
+                        comment.node_id,
+                    ));
+                }
+
+                state.save().await?;
+            }
+            _ if !message.is_empty() => {
+                ErrorComment::new(issue, &message).post(&ctx.github).await?;
+            }
+            _ => {}
         }
     }
     if other_error {
