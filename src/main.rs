@@ -146,9 +146,9 @@ async fn run_server(addr: SocketAddr) -> anyhow::Result<()> {
     }
 
     let quota_config = if !std::env::var("DISABLE_RATE_LIMIT").is_ok_and(|value| value == "1") {
-        // Allow bursts with up to 3 requests per IP address
-        // and replenishes one element every 15 seconds
-        Quota::from_parts(Duration::from_secs(15), 3)
+        // Allow bursts with up to 10 requests per IP address
+        // and replenishes one element every 5 seconds
+        Quota::from_parts(Duration::from_secs(5), 10)
     } else {
         tracing::warn!("Endpoints ratelimits are disabled");
         // Effectively unlimited: one token per millisecond, burst of 10k.
@@ -172,7 +172,7 @@ async fn run_server(addr: SocketAddr) -> anyhow::Result<()> {
         }))
         .layer(BufferLayer::new(32)) // RateLimit isn't Clone; axum needs Clone, BufferLayer is Clone
         .layer(LoadShedLayer::new()) // reject instead of queueing
-        .layer(RateLimitLayer::new(10, Duration::from_secs(30)));
+        .layer(RateLimitLayer::new(30, Duration::from_secs(30))); // ~1req/s
 
     const REQUEST_ID_HEADER: &str = "x-request-id";
     const X_REQUEST_ID: HeaderName = HeaderName::from_static(REQUEST_ID_HEADER);
