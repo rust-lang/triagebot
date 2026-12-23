@@ -10,7 +10,7 @@
 
 use std::collections::BTreeSet;
 
-use crate::errors::{UserError, user_error};
+use crate::errors::user_error;
 use crate::github::Label;
 use crate::team_data::TeamClient;
 use crate::{
@@ -38,57 +38,56 @@ pub(super) async fn handle_command(
     let new_input = config.retrieve_command_from_alias(input);
 
     let is_member = is_member(&event.user(), &ctx.team).await;
-    let mut unknown_labels: Vec<String> = Vec::new();
-    let mut permission_error: Option<String> = None;
+    let mut unknown_labels = Vec::new();
+    let mut denied_labels = Vec::new();
+    let mut denied_unknown_labels = Vec::new();
 
     // Check label authorization for the current user
     for delta in &new_input.0 {
         let name = delta.label() as &str;
         match check_filter(name, config, is_member) {
             Ok(CheckFilterResult::Allow) => {}
-            Ok(CheckFilterResult::Deny) => {
-                let label = &Label {
+            Ok(result @ (CheckFilterResult::Deny | CheckFilterResult::DenyUnknown)) => {
+                let label = Label {
                     name: name.to_string(),
                 };
-                if !issue.contains_label(label)
+                if !issue.contains_label(&label)
                     && !issue.repository().has_label(&ctx.github, name).await?
                 {
-                    unknown_labels.push(name.to_string());
+                    unknown_labels.push(label.name);
+                } else if matches!(result, CheckFilterResult::Deny) {
+                    denied_labels.push(label.name);
                 } else {
-                    permission_error.get_or_insert(format!(
-                        "Label {name} can only be set by Rust team members"
-                    ));
-                }
-            }
-            Ok(CheckFilterResult::DenyUnknown) => {
-                let label = &Label {
-                    name: name.to_string(),
-                };
-                if !issue.contains_label(label)
-                    && !issue.repository().has_label(&ctx.github, name).await?
-                {
-                    unknown_labels.push(name.to_string());
-                } else {
-                    permission_error.get_or_insert(format!(
-                        "Label {name} can only be set by Rust team members;\
-                 we were unable to check if you are a team member."
-                    ));
+                    denied_unknown_labels.push(label.name);
                 }
             }
             Err(err) => {
-                permission_error.get_or_insert(err);
+                return user_error!(err);
             }
-        };
+        }
     }
 
+    let mut sections = Vec::new();
     if !unknown_labels.is_empty() {
-        return Err(UserError::UnknownLabels {
-            labels: unknown_labels,
-        }
-        .into());
+        sections.push(format!("Unknown labels: {}", unknown_labels.join(", ")));
     }
-    if let Some(err) = permission_error {
-        return user_error!(err);
+    for (items, suffix) in [
+        (&denied_labels, ""),
+        (
+            &denied_unknown_labels,
+            "; we were unable to check if you are a team member.",
+        ),
+    ] {
+        if !items.is_empty() {
+            sections.push(format!(
+                "Label(s) {} can only be set by Rust team members{suffix}",
+                items.join(", ")
+            ));
+        }
+    }
+
+    if !sections.is_empty() {
+        return user_error!(sections.join("\n\n"));
     }
     // Compute the labels to add and remove
     let (to_add, to_remove) = compute_label_deltas(&new_input.0);
