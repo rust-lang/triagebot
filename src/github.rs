@@ -16,4 +16,4 @@ pub type UserId = u64;
 pub type PullRequestNumber = u64;
 
 /// GitHub repositories that opt out of using triagebot with GitHub App authentication.
-const REPOS_WITHOUT_GITHUB_APP_AUTH: &[&str] = &["rust-lang/team", "rust-lang/rust"];
+const REPOS_WITHOUT_GITHUB_APP_AUTH: &[&str] = &["rust-lang/team"];
