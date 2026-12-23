@@ -120,6 +120,42 @@ impl GithubClient {
     }
 }
 
+// List pull requests
+
+impl GithubClient {
+    /// Determines if a pull request from the given branch in the repository is currently open.
+    /// `base_branch` is the target branch into which the PR is supposed to be merged, usually
+    /// `main`.
+    pub async fn is_pr_open(
+        &self,
+        repo: &IssueRepository,
+        head_branch: &str,
+        base_branch: &str,
+    ) -> anyhow::Result<bool> {
+        #[derive(serde::Serialize)]
+        struct Query<'a> {
+            head: String,
+            base: &'a str,
+        }
+
+        // https://docs.github.com/en/rest/pulls/pulls?apiVersion=2026-03-10#list-pull-requests
+        // Only lists open PRs by default.
+        let url = repo.url(self, ["pulls"]);
+
+        // We only care about the amount of returned items, not their contents.
+        #[derive(serde::Deserialize)]
+        struct Response {}
+
+        let response: Vec<Response> = self
+            .json(self.get(url).query(&Query {
+                head: format!("{}:{head_branch}", repo.organization),
+                base: base_branch,
+            }))
+            .await?;
+        Ok(response.len() > 0)
+    }
+}
+
 // Workflow
 
 #[derive(Debug, serde::Deserialize)]
@@ -396,40 +432,6 @@ impl GithubClient {
             anyhow::bail!("expected repo id, got {repo_id}");
         };
         Ok(repo_id)
-    }
-
-    /// Returns the number of issues or PRs that match the given query.
-    ///
-    /// See
-    /// <https://docs.github.com/en/search-github/searching-on-github/searching-issues-and-pull-requests>
-    /// and
-    /// <https://docs.github.com/en/search-github/getting-started-with-searching-on-github/understanding-the-search-syntax>
-    /// for the query syntax.
-    pub async fn issue_search_count(
-        &self,
-        repo: &IssueRepository,
-        query: &str,
-    ) -> anyhow::Result<u64> {
-        let data = self
-            .graphql_query(
-                repo,
-                "query($query: String!) {
-                  search(query: $query, type: ISSUE, first: 0) {
-                    issueCount
-                  }
-                }",
-                serde_json::json!({
-                    "query": query,
-                }),
-            )
-            .await?;
-        if let serde_json::Value::Number(count) = &data["data"]["search"]["issueCount"]
-            && let Some(count) = count.as_u64()
-        {
-            Ok(count)
-        } else {
-            anyhow::bail!("expected issue count, got {data}");
-        }
     }
 }
 

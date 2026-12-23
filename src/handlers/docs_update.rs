@@ -7,12 +7,13 @@ use anyhow::Result;
 use async_trait::async_trait;
 use std::fmt::Write;
 
-/// This is the repository where the commits will be created.
-const WORK_REPO: &str = "rustbot/rust";
 /// This is the repository where the PR will be created.
-const DEST_REPO: &str = "rust-lang/rust";
-/// This is the branch in `WORK_REPO` to create the commits.
-const BRANCH_NAME: &str = "docs-update";
+fn target_repo() -> IssueRepository {
+    IssueRepository::new("rust-lang", "rust")
+}
+
+/// This is the branch to create the commits.
+const BRANCH_NAME: &str = "automation/triagebot/docs-update";
 
 const SUBMODULES: &[&str] = &[
     "src/doc/book",
@@ -33,11 +34,7 @@ impl Job for DocsUpdateJob {
         "docs_update"
     }
 
-    async fn run(
-        &self,
-        _ctx: &super::Context,
-        _metadata: &serde_json::Value,
-    ) -> anyhow::Result<()> {
+    async fn run(&self, ctx: &super::Context, _metadata: &serde_json::Value) -> anyhow::Result<()> {
         // Only run every other week. Doing it every week can be a bit noisy, and
         // (rarely) a PR can take longer than a week to merge (like if there are
         // CI issues). `Schedule` does not allow expressing this, so check it
@@ -56,17 +53,19 @@ impl Job for DocsUpdateJob {
         }
 
         tracing::trace!("starting docs-update");
-        docs_update()
+        docs_update(ctx)
             .await
             .context("failed to process docs update")?;
         Ok(())
     }
 }
 
-pub async fn docs_update() -> Result<Option<Issue>> {
-    let gh = GithubClient::new_from_env();
+pub async fn docs_update(ctx: &super::Context) -> Result<Option<Issue>> {
+    let gh = &ctx.github;
+    let repo = target_repo();
 
-    if is_pr_already_open(&gh)
+    if gh
+        .is_pr_open(&repo, BRANCH_NAME, "main")
         .await
         .context("failed to determine if a PR is already open for updating the docs")?
     {
@@ -74,27 +73,16 @@ pub async fn docs_update() -> Result<Option<Issue>> {
         return Ok(None);
     }
 
-    let dest_repo = gh.repository(DEST_REPO).await?;
-    let work_repo = gh.repository(WORK_REPO).await?;
+    let repo = gh.repository(&repo.full_repo_name()).await?;
 
-    let updates = get_submodule_updates(&gh, &dest_repo).await?;
+    let updates = get_submodule_updates(&gh, &repo).await?;
     if updates.is_empty() {
         tracing::trace!("no updates this week?");
         return Ok(None);
     }
 
-    create_commit(&gh, &dest_repo, &work_repo, &updates).await?;
-    Ok(Some(create_pr(&gh, &dest_repo, &updates).await?))
-}
-
-async fn is_pr_already_open(gh: &GithubClient) -> Result<bool> {
-    let count = gh
-        .issue_search_count(
-            &IssueRepository::new("rust-lang", "rust"),
-            &format!("repo:{DEST_REPO} is:pr is:open author:rustbot head:{BRANCH_NAME}"),
-        )
-        .await?;
-    Ok(count != 0)
+    create_commit(&gh, &repo, &updates).await?;
+    Ok(Some(create_pr(&gh, &repo, &updates).await?))
 }
 
 struct Update {
@@ -174,16 +162,11 @@ async fn generate_pr_body(
     Ok(body)
 }
 
-async fn create_commit(
-    gh: &GithubClient,
-    dest_repo: &Repository,
-    rust_repo: &Repository,
-    updates: &[Update],
-) -> Result<()> {
-    let master_ref = dest_repo
-        .get_reference(gh, &format!("heads/{}", dest_repo.default_branch))
+async fn create_commit(gh: &GithubClient, repo: &Repository, updates: &[Update]) -> Result<()> {
+    let default_branch_ref = repo
+        .get_reference(gh, &format!("heads/{}", repo.default_branch))
         .await?;
-    let master_commit = rust_repo.git_commit(gh, &master_ref.object.sha).await?;
+    let default_branch_commit = repo.git_commit(gh, &default_branch_ref.object.sha).await?;
     let tree_entries: Vec<_> = updates
         .iter()
         .map(|update| GitTreeEntry {
@@ -193,28 +176,26 @@ async fn create_commit(
             sha: update.new_hash.clone(),
         })
         .collect();
-    let new_tree = rust_repo
-        .update_tree(gh, &master_commit.tree.sha, &tree_entries)
+    let new_tree = repo
+        .update_tree(gh, &default_branch_commit.tree.sha, &tree_entries)
         .await?;
-    let commit = rust_repo
-        .create_commit(gh, TITLE, &[&master_ref.object.sha], &new_tree.sha)
+    let commit = repo
+        .create_commit(gh, TITLE, &[&default_branch_ref.object.sha], &new_tree.sha)
         .await?;
-    rust_repo
-        .update_reference(gh, &format!("heads/{BRANCH_NAME}"), &commit.sha)
+    repo.update_reference(gh, &format!("heads/{BRANCH_NAME}"), &commit.sha)
         .await?;
     Ok(())
 }
 
-async fn create_pr(gh: &GithubClient, dest_repo: &Repository, updates: &[Update]) -> Result<Issue> {
+async fn create_pr(gh: &GithubClient, repo: &Repository, updates: &[Update]) -> Result<Issue> {
     let mut body = String::new();
     for update in updates {
         writeln!(body, "{}", update.pr_body).unwrap();
     }
 
-    let username = WORK_REPO.split('/').next().unwrap();
-    let head = format!("{username}:{BRANCH_NAME}");
-    let pr = dest_repo
-        .new_pr(gh, TITLE, &head, &dest_repo.default_branch, &body)
+    let head = format!("{}:{BRANCH_NAME}", target_repo().organization);
+    let pr = repo
+        .new_pr(gh, TITLE, &head, &repo.default_branch, &body)
         .await?;
     tracing::debug!("created PR {}", pr.html_url);
     Ok(pr)
