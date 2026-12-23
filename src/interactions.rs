@@ -44,6 +44,53 @@ impl<'a> ErrorComment<'a> {
     }
 }
 
+pub const COMMAND_ERRORS_KEY: &str = "command-errors";
+
+/// Contains all the Command Errors done throughout in the same issue
+#[derive(Default, Serialize, Deserialize, Clone, PartialEq, Debug)]
+pub struct CommandErrorState {
+    errors: Vec<CommandError>,
+}
+
+#[derive(Serialize, Deserialize, Clone, PartialEq, Debug)]
+pub struct CommandError {
+    source_comment_id: Option<u64>,
+    error_comment_node_id: String,
+}
+
+impl CommandError {
+    pub fn new(source_comment_id: Option<u64>, error_comment_node_id: String) -> Self {
+        Self {
+            source_comment_id,
+            error_comment_node_id,
+        }
+    }
+
+    pub fn error_comment_node_id(&self) -> &str {
+        &self.error_comment_node_id
+    }
+}
+
+impl CommandErrorState {
+    pub fn push(&mut self, error: CommandError) {
+        self.errors.push(error);
+    }
+
+    pub fn find(&self, source_comment_id: Option<u64>) -> Option<&CommandError> {
+        self.errors
+            .iter()
+            .find(|error| error.source_comment_id == source_comment_id)
+    }
+
+    pub fn remove(&mut self, source_comment_id: Option<u64>) -> Option<CommandError> {
+        let index = self
+            .errors
+            .iter()
+            .position(|error| error.source_comment_id == source_comment_id)?;
+        Some(self.errors.remove(index))
+    }
+}
+
 pub struct EditIssueBody<'a, T>
 where
     T: for<'t> Deserialize<'t> + Serialize + Default + std::fmt::Debug + Sync + PartialEq + Clone,

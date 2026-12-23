@@ -12,9 +12,10 @@ use tracing::debug;
 
 pub(crate) mod event;
 
-use crate::github::PullRequestDetails;
+use crate::db::issue_data::IssueData;
+use crate::github::{PullRequestDetails, ReportedContentClassifiers};
 use crate::handlers::HandlerError;
-use crate::interactions::ErrorComment;
+use crate::interactions::{COMMAND_ERRORS_KEY, CommandError, CommandErrorState, ErrorComment};
 use event::*;
 
 /// The name of a webhook event.
@@ -299,11 +300,78 @@ async fn process_payload(
             }
         }
     }
+    let mut posted_error = None;
     if !message.is_empty() {
         log::info!("user error: {}", message);
         if let Some(issue) = event.issue() {
-            let cmnt = ErrorComment::new(issue, message);
-            cmnt.post(&ctx.github).await?;
+            posted_error = Some(ErrorComment::new(issue, &message).post(&ctx.github).await?);
+        }
+    }
+
+    if let Some(issue) = event.issue() {
+        let source_comment_id = match &event {
+            Event::IssueComment(e) => Some(e.comment.id),
+            Event::Issue(_) => None,
+            Event::Push(_) | Event::Create(_) => None,
+        };
+
+        let is_edit = matches!(
+            &event,
+            Event::IssueComment(IssueCommentEvent {
+                action: IssueCommentAction::Edited,
+                ..
+            }) | Event::Issue(IssuesEvent {
+                action: IssuesAction::Edited,
+                ..
+            })
+        );
+        let label_command_error = is_label_command_error(&message);
+
+        if is_edit || label_command_error {
+            let mut db = ctx.db.get().await;
+            let mut state: IssueData<'_, CommandErrorState> =
+                IssueData::load(&mut db, issue, COMMAND_ERRORS_KEY).await?;
+
+            if is_edit
+                && let Some(previous_node_id) = state
+                    .data
+                    .find(source_comment_id)
+                    .map(|previous| previous.error_comment_node_id().to_owned())
+            {
+                let resolved = label_error_resolved(ctx, &event, issue).await?;
+                // Hide only after the label command is valid, or when a new label error replaces the old one.
+                if resolved || label_command_error {
+                    if let Err(err) = issue
+                        .hide_comment(
+                            &ctx.github,
+                            &previous_node_id,
+                            ReportedContentClassifiers::Resolved,
+                        )
+                        .await
+                    {
+                        log::error!("failed to hide resolved label error comment: {err:?}");
+                        if resolved {
+                            issue
+                                .post_comment(
+                                    &ctx.github,
+                                    "Unable to hide the previous error comment, but the unknown label issue was resolved.",
+                                )
+                                .await?;
+                        } else {
+                            return Err(err);
+                        }
+                    }
+                    state.data.remove(source_comment_id);
+                }
+            }
+
+            if label_command_error && let Some(comment) = posted_error {
+                state
+                    .data
+                    .push(CommandError::new(source_comment_id, comment.node_id));
+            }
+
+            state.save().await?;
         }
     }
     if other_error {
@@ -311,6 +379,92 @@ async fn process_payload(
     } else {
         Ok(true)
     }
+}
+
+fn is_label_command_error(message: &str) -> bool {
+    message.contains("Unknown labels:") || message.contains("can only be set by Rust team members")
+}
+
+fn label_allowed_for_user(label: &str, allow_unauthenticated: &[String], is_member: bool) -> bool {
+    if is_member {
+        return true;
+    }
+
+    let mut matched = false;
+    for pattern in allow_unauthenticated {
+        let (pattern, inverse) = if let Some(pat) = pattern.strip_prefix('!') {
+            (pat, true)
+        } else {
+            (pattern.as_str(), false)
+        };
+        let Ok(glob) = globset::GlobBuilder::new(pattern)
+            .case_insensitive(true)
+            .build()
+        else {
+            continue;
+        };
+        if glob.compile_matcher().is_match(label) {
+            if inverse {
+                return false;
+            }
+            matched = true;
+        }
+    }
+    matched
+}
+
+async fn label_error_resolved(
+    ctx: &crate::handlers::Context,
+    event: &Event,
+    issue: &crate::github::Issue,
+) -> anyhow::Result<bool> {
+    let Some(body) = event.comment_body() else {
+        return Ok(false);
+    };
+
+    let aliases = vec![ctx.username.as_str(), "triagebot", "rust-triage"];
+    let commands: Vec<_> = parser::command::Input::new(body, aliases).collect();
+    let config = crate::config::get(&ctx.github, event.repo()).await.ok();
+    let relabel = config.as_ref().and_then(|config| config.relabel.as_ref());
+    let is_member = ctx
+        .team
+        .is_team_member(&event.user().login)
+        .await
+        .unwrap_or(false);
+
+    let mut saw_added_label = false;
+    for command in commands {
+        match command {
+            parser::command::Command::Relabel(Ok(input)) => {
+                let input = if let Some(relabel) = relabel {
+                    relabel.retrieve_command_from_alias(input)
+                } else {
+                    input
+                };
+                for delta in input.0 {
+                    if let parser::command::relabel::LabelDelta::Add(label) = delta {
+                        saw_added_label = true;
+                        if let Some(relabel) = relabel
+                            && !label_allowed_for_user(
+                                &label,
+                                &relabel.allow_unauthenticated,
+                                is_member,
+                            )
+                        {
+                            return Ok(false);
+                        }
+                        if !issue.repository().has_label(&ctx.github, &label).await? {
+                            return Ok(false);
+                        }
+                    }
+                }
+            }
+            parser::command::Command::Relabel(Err(_)) => return Ok(false),
+            _ => {}
+        }
+    }
+
+    Ok(saw_added_label)
 }
 
 #[derive(Debug)]
