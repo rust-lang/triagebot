@@ -37,27 +37,58 @@ pub(super) async fn handle_command(
     // if any alias matches, extract the alias config (RelabelAliasConfig) and build a new RelabelCommand.
     let new_input = config.retrieve_command_from_alias(input);
 
+    let is_member = is_member(&event.user(), &ctx.team).await;
+    let mut unknown_labels = Vec::new();
+    let mut denied_labels = Vec::new();
+    let mut denied_unknown_labels = Vec::new();
+
     // Check label authorization for the current user
     for delta in &new_input.0 {
         let name = delta.label() as &str;
-        let err = match check_filter(name, config, is_member(&event.user(), &ctx.team).await) {
-            Ok(CheckFilterResult::Allow) => None,
-            Ok(CheckFilterResult::Deny) => {
-                Some(format!("Label {name} can only be set by Rust team members"))
+        match check_filter(name, config, is_member) {
+            Ok(CheckFilterResult::Allow) => {}
+            Ok(result @ (CheckFilterResult::Deny | CheckFilterResult::DenyUnknown)) => {
+                let label = Label {
+                    name: name.to_string(),
+                };
+                if !issue.contains_label(&label)
+                    && !issue.repository().has_label(&ctx.github, name).await?
+                {
+                    unknown_labels.push(label.name);
+                } else if matches!(result, CheckFilterResult::Deny) {
+                    denied_labels.push(label.name);
+                } else {
+                    denied_unknown_labels.push(label.name);
+                }
             }
-            Ok(CheckFilterResult::DenyUnknown) => Some(format!(
-                "Label {name} can only be set by Rust team members;\
-                 we were unable to check if you are a team member."
-            )),
-            Err(err) => Some(err),
-        };
-
-        if let Some(err) = err {
-            // bail-out and inform the user why
-            return user_error!(err);
+            Err(err) => {
+                return user_error!(err);
+            }
         }
     }
 
+    let mut sections = Vec::new();
+    if !unknown_labels.is_empty() {
+        sections.push(format!("Unknown labels: {}", unknown_labels.join(", ")));
+    }
+    for (items, suffix) in [
+        (&denied_labels, ""),
+        (
+            &denied_unknown_labels,
+            "; we were unable to check if you are a team member.",
+        ),
+    ] {
+        if !items.is_empty() {
+            sections.push(format!(
+                "Label(s) {} can only be set by Rust team members{suffix}",
+                items.join(", ")
+            ));
+        }
+    }
+
+    if !sections.is_empty() {
+        return user_error!(sections.join("\n\n"));
+    }
     // Compute the labels to add and remove
     let (to_add, to_remove) = compute_label_deltas(&new_input.0);
 
@@ -76,7 +107,7 @@ pub(super) async fn handle_command(
     Ok(())
 }
 
-#[derive(Debug, PartialEq, Eq)]
+#[derive(Debug, PartialEq, Eq, Clone, Copy)]
 enum TeamMembership {
     Member,
     Outsider,
