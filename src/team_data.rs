@@ -1,6 +1,6 @@
 use reqwest::Client;
 use rust_team_data::v1::{
-    BASE_URL, Crates, People, ReposMetadata, Teams, ZulipGroups, ZulipMapping,
+    BASE_URL, Crates, People, ReposMetadata, Team, Teams, ZulipGroups, ZulipMapping,
 };
 use serde::de::DeserializeOwned;
 use std::sync::Arc;
@@ -107,18 +107,7 @@ impl TeamClient {
         team: &str,
     ) -> anyhow::Result<Option<rust_team_data::v1::Team>> {
         let teams = self.teams().await?;
-        for rust_team in teams.teams.into_values() {
-            if let Some(github) = &rust_team.github {
-                for gh_team in &github.teams {
-                    if gh_team.org.eq_ignore_ascii_case(org)
-                        && gh_team.name.eq_ignore_ascii_case(team)
-                    {
-                        return Ok(Some(rust_team));
-                    }
-                }
-            }
-        }
-        Ok(None)
+        Ok(find_team_by_github_name(&teams, org, team).cloned())
     }
 
     /// Fetches a Zulip group name via its GitHub team name.
@@ -182,6 +171,21 @@ impl TeamClient {
     pub async fn people(&self) -> anyhow::Result<People> {
         self.people.get(&self.client, &self.base_url).await
     }
+}
+
+/// Finds a Rust team by its GitHub org and team name (case-insensitive).
+pub fn find_team_by_github_name<'a>(teams: &'a Teams, org: &str, team: &str) -> Option<&'a Team> {
+    for rust_team in teams.teams.values() {
+        if let Some(github) = &rust_team.github {
+            for gh_team in &github.teams {
+                if gh_team.org.eq_ignore_ascii_case(org) && gh_team.name.eq_ignore_ascii_case(team)
+                {
+                    return Some(rust_team);
+                }
+            }
+        }
+    }
+    None
 }
 
 /// How long should downloaded team data items be cached in memory.
