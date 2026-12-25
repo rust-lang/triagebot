@@ -49,19 +49,7 @@ impl TestContext {
         // changing the active database mid-connection.
         // There does not seem to be a way to turn the config back into a connection
         // string, so construct it manually.
-        let test_db_url = format!(
-            "postgresql://{}:{}@{}:{}/{}",
-            config.get_user().unwrap(),
-            String::from_utf8(config.get_password().unwrap().to_vec()).unwrap(),
-            match &config.get_hosts()[0] {
-                Host::Tcp(host) => host,
-                #[cfg(unix)]
-                Host::Unix(_) =>
-                    panic!("Unix sockets in Postgres connection string are not supported"),
-            },
-            &config.get_ports()[0],
-            db_name
-        );
+        let test_db_url = test_db_url(&config, &db_name);
         let pool = ClientPool::new(test_db_url.clone());
         let mut client = pool.get().await;
         db::run_migrations(&mut client)
@@ -163,4 +151,52 @@ where
     } else {
         eprintln!("Skipping test because TEST_DB_URL was not passed");
     }
+}
+
+fn test_db_url(config: &Config, db_name: &str) -> String {
+    let auth = match config.get_user() {
+        Some(user) => match config.get_password() {
+            Some(password) => format!(
+                "{user}:{}@",
+                std::str::from_utf8(password).expect("Postgres password is not valid UTF-8")
+            ),
+            None => format!("{user}@"),
+        },
+        None => String::new(),
+    };
+    let host = match config.get_hosts().first() {
+        Some(Host::Tcp(host)) => host.as_str(),
+        #[cfg(unix)]
+        Some(Host::Unix(_)) => {
+            panic!("Unix sockets in Postgres connection string are not supported")
+        }
+        None => "localhost",
+    };
+    let port = config.get_ports().first().copied().unwrap_or(5432);
+    format!("postgresql://{auth}{host}:{port}/{db_name}")
+}
+
+#[test]
+fn test_test_db_url_handles_missing_password_and_user() {
+    let with_user: Config = "postgres://shambhuyadav@localhost:5432/triagebot_test"
+        .parse()
+        .unwrap();
+    assert_eq!(
+        test_db_url(&with_user, "db123"),
+        "postgresql://shambhuyadav@localhost:5432/db123"
+    );
+
+    let without_user: Config = "postgres://localhost:5432/triagebot_test".parse().unwrap();
+    assert_eq!(
+        test_db_url(&without_user, "db123"),
+        "postgresql://localhost:5432/db123"
+    );
+
+    let with_password: Config = "postgres://user:pass@localhost/triagebot_test"
+        .parse()
+        .unwrap();
+    assert_eq!(
+        test_db_url(&with_password, "db123"),
+        "postgresql://user:pass@localhost:5432/db123"
+    );
 }
