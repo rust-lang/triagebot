@@ -30,6 +30,7 @@ use crate::github::{GitHubUser, UserId};
 use crate::handlers::assign::messages::add_contribution_urls;
 use crate::handlers::pr_tracking::ReviewerWorkqueue;
 use crate::interactions::ErrorComment;
+use crate::team_data::find_team_by_github_name;
 use crate::{
     config::AssignConfig,
     github::{
@@ -43,7 +44,7 @@ use anyhow::{Context as _, bail};
 use parser::command::assign::AssignCommand;
 use parser::command::{Command, Input};
 use rand::seq::IteratorRandom;
-use rust_team_data::v1::Teams;
+use rust_team_data::v1::{Team, Teams};
 use std::collections::{HashMap, HashSet};
 use std::fmt;
 use std::sync::Arc;
@@ -981,8 +982,8 @@ pub(super) async fn handle_command(
             }
             AssignCommand::RequestReview { name } => {
                 // Determine if assignee is a team. If yes, add the corresponding GH label.
-                if let Some(team_name) = get_team_name(&teams, issue, &name) {
-                    let t_label = format!("T-{team_name}");
+                if let Some(team) = get_team_name(&teams, &name) {
+                    let t_label = format!("T-{}", team.name);
                     if let Err(err) = issue
                         .add_labels(&ctx.github, vec![github::Label { name: t_label }])
                         .await
@@ -1198,12 +1199,17 @@ fn strip_organization_prefix<'a>(issue: &Issue, name: &'a str) -> &'a str {
         .trim_start_matches(&format!("{}/", repo.organization))
 }
 
-/// Returns `Some(team_name)` if `name` corresponds to a name of a team.
-fn get_team_name<'a>(teams: &Teams, issue: &Issue, name: &'a str) -> Option<&'a str> {
-    let team_name = strip_organization_prefix(issue, name);
-    // Remove "t-" or "T-" prefixes before checking if it's a team name
-    let team_name = team_name.trim_start_matches("t-").trim_start_matches("T-");
-    teams.teams.get(team_name).map(|_| team_name)
+/// If name has '/' Returns Some(githubteam) if `name` corresponds to a name of a team.
+/// Else Returns Some(rust_team) if `name` corresponds to a name of a team.
+fn get_team_name<'a>(teams: &'a Teams, name: &'a str) -> Option<&'a Team> {
+    let team_name = name.trim_start_matches('@');
+    if let Some((org, team)) = team_name.split_once('/') {
+        find_team_by_github_name(teams, org, team)
+    } else {
+        // Remove "t-" or "T-" prefixes before checking if it's a team name
+        let team_name = team_name.trim_start_matches("t-").trim_start_matches("T-");
+        teams.teams.get(team_name)
+    }
 }
 
 #[derive(PartialEq, Eq, PartialOrd, Ord, Hash, Debug)]
@@ -1486,7 +1492,7 @@ fn expand_teams_and_groups(
         };
 
         // `name_to_expand` could be a team name, an adhoc group name or a username.
-        let maybe_team = get_team_name(teams, issue, name_to_expand);
+        let maybe_team = get_team_name(teams, name_to_expand);
         let maybe_group = strip_organization_prefix(issue, name_to_expand);
         let maybe_user = name_to_expand.strip_prefix('@').unwrap_or(name_to_expand);
 
@@ -1505,11 +1511,10 @@ fn expand_teams_and_groups(
 
         // Check for a team name.
         // Allow either a direct team name like `rustdoc` or a GitHub-style
-        // team name of `rust-lang/rustdoc` (though this does not check if
-        // that is a real GitHub team name).
+        // team name of `rust-lang/rustdoc`.
         //
         // This ignores subteam relationships (it only uses direct members).
-        if let Some(team) = maybe_team.and_then(|t| teams.teams.get(t)) {
+        if let Some(team) = maybe_team {
             for member in &team.members {
                 team_expansions.insert(&member.github, &team.name);
                 selected_candidates.insert(member.github.clone());
