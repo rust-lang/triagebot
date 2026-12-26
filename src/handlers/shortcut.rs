@@ -11,6 +11,9 @@ use crate::{
 use anyhow::Context as _;
 use parser::command::shortcut::ShortcutCommand;
 
+pub(super) const ADDABLE_LABELS: [&str; 3] =
+    ["S-waiting-on-review", "S-waiting-on-author", "S-blocked"];
+
 pub(super) async fn handle_command(
     ctx: &Context,
     config: &ShortcutConfig,
@@ -26,9 +29,7 @@ pub(super) async fn handle_command(
     }
 
     let issue_labels = issue.labels();
-    let waiting_on_review = "S-waiting-on-review";
-    let waiting_on_author = "S-waiting-on-author";
-    let blocked = "S-blocked";
+    let [waiting_on_review, waiting_on_author, blocked] = ADDABLE_LABELS;
     let status_labels = [waiting_on_review, waiting_on_author, blocked, "S-inactive"];
 
     let add = match input {

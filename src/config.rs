@@ -130,6 +130,12 @@ impl PingConfig {
 
         None
     }
+
+    pub(crate) fn labels(&self) -> impl Iterator<Item = (String, &str)> {
+        self.teams
+            .iter()
+            .filter_map(|(team, cfg)| Some((format!("[ping.{team}]"), cfg.label.as_deref()?)))
+    }
 }
 
 #[derive(PartialEq, Eq, Debug, Clone, serde::Deserialize)]
@@ -352,6 +358,15 @@ impl RelabelConfig {
         }
         RelabelCommand(deltas)
     }
+
+    pub(crate) fn labels(&self) -> impl Iterator<Item = (String, &str)> {
+        self.aliases.iter().flat_map(|(alias, cfg)| {
+            cfg.add_labels
+                .iter()
+                .chain(&cfg.rem_labels)
+                .map(move |label| (format!("[relabel.{alias}]"), label.as_str()))
+        })
+    }
 }
 
 #[derive(Default, PartialEq, Eq, Debug, Clone, serde::Deserialize)]
@@ -414,6 +429,19 @@ impl AutolabelConfig {
             }
         }
         results
+    }
+
+    pub(crate) fn labels(&self) -> impl Iterator<Item = (String, &str)> {
+        self.labels.iter().flat_map(|(name, cfg)| {
+            let triggers = cfg
+                .trigger_labels
+                .iter()
+                .map(String::as_str)
+                .filter(|label| !label.contains(['*', '?', '[']));
+            std::iter::once(name.as_str())
+                .chain(triggers)
+                .map(move |label| (format!("[autolabel.\"{name}\"]"), label))
+        })
     }
 }
 
@@ -976,6 +1004,60 @@ where
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn ping_labels_skips_teams_without_one() {
+        let config = r#"
+            [ping.a]
+            message = "a"
+            label = "x"
+
+            [ping.b]
+            message = "b"
+        "#;
+        let config = toml::from_str::<Config>(config).unwrap();
+        let labels: Vec<(String, &str)> = config.ping.as_ref().unwrap().labels().collect();
+        assert_eq!(labels, [("[ping.a]".to_string(), "x")]);
+    }
+
+    #[test]
+    fn autolabel_labels_skips_globs_and_exclusions() {
+        let config = r#"
+            [autolabel."A-foo"]
+            trigger_labels = ["T-bar", "T-*", "A-?", "A-[ab]"]
+            exclude_labels = ["C-baz"]
+        "#;
+        let config = toml::from_str::<Config>(config).unwrap();
+        let labels: Vec<&str> = config
+            .autolabel
+            .as_ref()
+            .unwrap()
+            .labels()
+            .map(|(_, label)| label)
+            .collect();
+        assert_eq!(labels, ["A-foo", "T-bar"]);
+    }
+
+    #[test]
+    fn relabel_labels_skips_allow_unauthenticated() {
+        let config = r#"
+            [relabel]
+            allow-unauthenticated = ["T-*", "!I-*nominated"]
+
+            [relabel.alias]
+            add-labels = ["x"]
+            rem-labels = ["y"]
+        "#;
+        let config = toml::from_str::<Config>(config).unwrap();
+        let labels: Vec<&str> = config
+            .relabel
+            .as_ref()
+            .unwrap()
+            .labels()
+            .map(|(_, label)| label)
+            .collect();
+        assert_eq!(labels, ["x", "y"]);
+    }
 
     #[test]
     fn sample() {
