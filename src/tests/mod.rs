@@ -13,8 +13,6 @@ use std::collections::HashMap;
 use std::future::Future;
 use std::sync::Arc;
 use tokio::sync::RwLock;
-use tokio_postgres::Config;
-use tokio_postgres::config::Host;
 use url::Url;
 
 pub(crate) mod github;
@@ -32,37 +30,25 @@ pub(crate) struct TestContext {
 
 impl TestContext {
     async fn new(db_url: &str) -> Self {
-        let config: Config = db_url.parse().expect("Cannot parse connection string");
+        let db_name = format!("db{}", uuid::Uuid::new_v4().to_string().replace("-", ""));
 
-        // Create a new database that will be used for this specific test
+        // Parsing using `Url::parse` and not using the previous format!(),
+        // `Url::parse` handles all the explicit handles instead of unwrapping
+        // and match.
+        let mut test_db_url = Url::parse(db_url).expect("Cannot parse connection string");
+        test_db_url.set_path(&format!("/{db_name}"));
+        let test_db_url = test_db_url.to_string();
+
         let client = make_client(&db_url)
             .await
             .expect("Cannot connect to database");
-        let db_name = format!("db{}", uuid::Uuid::new_v4().to_string().replace("-", ""));
         client
             .execute(&format!("CREATE DATABASE {db_name}"), &[])
             .await
             .expect("Cannot create database");
         drop(client);
 
-        // We need to connect to the database against, because Postgres doesn't allow
-        // changing the active database mid-connection.
-        // There does not seem to be a way to turn the config back into a connection
-        // string, so construct it manually.
-        let test_db_url = format!(
-            "postgresql://{}:{}@{}:{}/{}",
-            config.get_user().unwrap(),
-            String::from_utf8(config.get_password().unwrap().to_vec()).unwrap(),
-            match &config.get_hosts()[0] {
-                Host::Tcp(host) => host,
-                #[cfg(unix)]
-                Host::Unix(_) =>
-                    panic!("Unix sockets in Postgres connection string are not supported"),
-            },
-            &config.get_ports()[0],
-            db_name
-        );
-        let pool = ClientPool::new(test_db_url.clone());
+        let pool = ClientPool::new(test_db_url);
         let mut client = pool.get().await;
         db::run_migrations(&mut client)
             .await
