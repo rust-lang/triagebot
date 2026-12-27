@@ -6,6 +6,8 @@
 
 use std::borrow::Cow;
 
+use tracing as log;
+
 use crate::{
     config::PingConfig,
     errors::user_error,
@@ -40,12 +42,9 @@ pub(super) async fn handle_command(
         ));
     };
 
-    #[expect(
-        clippy::collapsible_if,
-        reason = "in the outer `if`, we check for `config`"
-    )]
-    if let Some(label) = &config.label {
-        if let Err(err) = event
+    let mut label_note = None;
+    if let Some(label) = &config.label
+        && let Err(err) = event
             .issue()
             .unwrap()
             .add_labels(
@@ -55,9 +54,11 @@ pub(super) async fn handle_command(
                 }],
             )
             .await
-        {
-            return user_error!(format!("Error adding team label (`{}`): {:?}.", label, err));
-        }
+    {
+        log::warn!("failed to add team label `{label}`: {err:?}");
+        label_note = Some(format!(
+            "*Psst, I couldn't add the `{label}` label, could someone add it for me?*"
+        ));
     }
 
     let mut users = Vec::new();
@@ -81,7 +82,10 @@ pub(super) async fn handle_command(
     } else {
         format!("cc {}", users.join(" ")).into()
     };
-    let comment = format!("{}\n\n{}", config.message, ping_msg);
+    let mut comment = format!("{}\n\n{}", config.message, ping_msg);
+    if let Some(note) = label_note {
+        comment = format!("{comment}\n\n{note}");
+    }
     event
         .issue()
         .expect("issue")
