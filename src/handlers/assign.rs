@@ -1191,18 +1191,17 @@ pub(super) async fn handle_comment(
     Ok(())
 }
 
-fn strip_organization_prefix<'a>(issue: &Issue, name: &'a str) -> &'a str {
-    let repo = issue.repository();
+pub(crate) fn strip_organization_prefix<'a>(organization: &str, name: &'a str) -> &'a str {
     // @ is optional, so it is trimmed separately
     // both @rust-lang/compiler and rust-lang/compiler should work
     name.trim_start_matches('@')
-        .trim_start_matches(&format!("{}/", repo.organization))
+        .trim_start_matches(&format!("{organization}/"))
 }
 
 /// Try to find a team based on a `r? <name>` review request.
 /// If the given name contains a slash (`<org>/<name>`), tries to resolve a GitHub team with the given `<name>` under the given `<org>`.
 /// Otherwise, tries to resolve a Rust team with the given `name`.
-fn get_team_from_request<'a>(teams: &'a Teams, name: &'a str) -> Option<&'a Team> {
+pub(crate) fn get_team_from_request<'a>(teams: &'a Teams, name: &'a str) -> Option<&'a Team> {
     let team_name = name.trim_start_matches('@');
     if let Some((org, team)) = team_name.split_once('/') {
         find_team_by_github_name(teams, org, team)
@@ -1494,7 +1493,8 @@ fn expand_teams_and_groups(
 
         // `name_to_expand` could be a team name, an adhoc group name or a username.
         let maybe_team = get_team_from_request(teams, name_to_expand);
-        let maybe_group = strip_organization_prefix(issue, name_to_expand);
+        let maybe_group =
+            strip_organization_prefix(&issue.repository().organization, name_to_expand);
         let maybe_user = name_to_expand.strip_prefix('@').unwrap_or(name_to_expand);
 
         // Try ad-hoc groups first.
