@@ -228,22 +228,25 @@ async fn run_server(addr: SocketAddr) -> anyhow::Result<()> {
             get(triagebot::gh_changes_since::gh_changes_since),
         )
         .route(
-            "/gh-comments/{owner}/{repo}/{issue}",
+            triagebot::gh_comments::GH_COMMENTS_ROUTE,
             get(triagebot::gh_comments::gh_comments),
         )
         .route(
-            "/gh-comments/{owner}/{repo}/issues/{issue}",
+            triagebot::gh_comments::GH_COMMENTS_ISSUES_ROUTE,
             get(triagebot::gh_comments::gh_comments),
         )
         .route(
-            "/gh-comments/{owner}/{repo}/pull/{pr}",
+            triagebot::gh_comments::GH_COMMENTS_PULL_ROUTE,
             get(triagebot::gh_comments::gh_comments),
         )
-        .layer(global_limit)
-        .layer(
+        .route_layer(global_limit)
+        .route_layer(
             throttle_kit::RateLimitLayer::new(quota_config, InMemoryBackend::new())
                 .with_client_ip(clientip_config),
-        );
+        )
+        .route_layer(middleware::from_fn(
+            triagebot::gh_comments::ratelimit_fallback,
+        ));
 
     let app = Router::new()
         .route("/", get(|| async { "Triagebot is awaiting triage." }))
