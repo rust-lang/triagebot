@@ -38,25 +38,24 @@ impl TeamClient {
         }
     }
 
+    pub const ALLOWED_TEAMS_FOR_MEMBER_CHECK: &[&str] = &["triage", "wg-async"];
+
     pub async fn is_team_member(&self, gh_login: &str) -> anyhow::Result<bool> {
         tracing::trace!("Getting team membership for {:?}", gh_login);
         let permission = self.teams().await?;
         let map = permission.teams;
-        let is_triager = map
-            .get("triage")
-            .is_some_and(|w| w.members.iter().any(|g| g.github == gh_login));
-        let is_async_member = map
-            .get("wg-async")
-            .is_some_and(|w| w.members.iter().any(|g| g.github == gh_login));
         let in_all = map["all"].members.iter().any(|g| g.github == gh_login);
+        let in_allowed_team = Self::ALLOWED_TEAMS_FOR_MEMBER_CHECK.iter().any(|&team| {
+            map.get(team)
+                .is_some_and(|w| w.members.iter().any(|g| g.github == gh_login))
+        });
         tracing::trace!(
-            "{:?} is all?={:?}, triager?={:?}, async?={:?}",
+            "{:?} is all?={:?}, in_allowed_team?={:?}",
             gh_login,
             in_all,
-            is_triager,
-            is_async_member,
+            in_allowed_team,
         );
-        Ok(in_all || is_triager || is_async_member)
+        Ok(in_all || in_allowed_team)
     }
 
     pub async fn zulip_to_github_id(&self, zulip_id: u64) -> anyhow::Result<Option<u64>> {
