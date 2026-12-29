@@ -103,6 +103,23 @@ pub(crate) async fn pin_to_body(
     })
 }
 
+pub fn join_with_and<S: AsRef<str>>(items: &[S]) -> Option<String> {
+    let joined = match items {
+        [] => return None,
+        [only] => only.as_ref().to_string(),
+        [first, second] => format!("{} and {}", first.as_ref(), second.as_ref()),
+        [rest @ .., last] => {
+            let rest = rest
+                .iter()
+                .map(AsRef::as_ref)
+                .collect::<Vec<_>>()
+                .join(", ");
+            format!("{rest}, and {}", last.as_ref())
+        }
+    };
+    Some(joined)
+}
+
 pub(crate) fn immutable_headers(content_type: &'static str) -> HeaderMap {
     let mut headers = HeaderMap::new();
 
@@ -574,6 +591,20 @@ mod tests {
                 "src/*/cargo//"
             ),
             vec![PathBuf::from("src/tools/cargo")]
+        );
+    }
+
+    #[test]
+    fn join_with_and_formats_lists() {
+        assert_eq!(join_with_and::<&str>(&[]), None);
+        assert_eq!(join_with_and(&["triage"]).as_deref(), Some("triage"));
+        assert_eq!(
+            join_with_and(&["triage", "wg-async"]).as_deref(),
+            Some("triage and wg-async")
+        );
+        assert_eq!(
+            join_with_and(&["a", "b", "c"]).as_deref(),
+            Some("a, b, and c")
         );
     }
 }
