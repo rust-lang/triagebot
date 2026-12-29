@@ -32,9 +32,8 @@ impl TestContext {
     async fn new(db_url: &str) -> Self {
         let db_name = format!("db{}", uuid::Uuid::new_v4().to_string().replace("-", ""));
 
-        // Parsing using `Url::parse` and not using the previous format!(),
-        // `Url::parse` handles all the explicit handles instead of unwrapping
-        // and match.
+        // We need to re-connect to the fresh test database, because Postgres doesn't allow changing the active database mid-connection.
+        // We parse the connection string as an URL and change the  database name to generate a connection string to the test DB.
         let mut test_db_url = Url::parse(db_url).expect("Cannot parse connection string");
         test_db_url.set_path(&format!("/{db_name}"));
         let test_db_url = test_db_url.to_string();
