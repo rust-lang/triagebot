@@ -982,7 +982,7 @@ pub(super) async fn handle_command(
             }
             AssignCommand::RequestReview { name } => {
                 // Determine if assignee is a team. If yes, add the corresponding GH label.
-                if let Some(team) = get_team_name(&teams, &name) {
+                if let Some(team) = get_team_from_request(&teams, &name) {
                     let t_label = format!("T-{}", team.name);
                     if let Err(err) = issue
                         .add_labels(&ctx.github, vec![github::Label { name: t_label }])
@@ -1199,9 +1199,10 @@ fn strip_organization_prefix<'a>(issue: &Issue, name: &'a str) -> &'a str {
         .trim_start_matches(&format!("{}/", repo.organization))
 }
 
-/// If name has '/' Returns Some(githubteam) if `name` corresponds to a name of a team.
-/// Else Returns Some(rust_team) if `name` corresponds to a name of a team.
-fn get_team_name<'a>(teams: &'a Teams, name: &'a str) -> Option<&'a Team> {
+/// Try to find a team based on a `r? <name>` review request.
+/// If the given name contains a slash (`<org>/<name>`), tries to resolve a GitHub team with the given `<name>` under the given `<org>`.
+/// Otherwise, tries to resolve a Rust team with the given `name`.
+fn get_team_from_request<'a>(teams: &'a Teams, name: &'a str) -> Option<&'a Team> {
     let team_name = name.trim_start_matches('@');
     if let Some((org, team)) = team_name.split_once('/') {
         find_team_by_github_name(teams, org, team)
@@ -1492,7 +1493,7 @@ fn expand_teams_and_groups(
         };
 
         // `name_to_expand` could be a team name, an adhoc group name or a username.
-        let maybe_team = get_team_name(teams, name_to_expand);
+        let maybe_team = get_team_from_request(teams, name_to_expand);
         let maybe_group = strip_organization_prefix(issue, name_to_expand);
         let maybe_user = name_to_expand.strip_prefix('@').unwrap_or(name_to_expand);
 
