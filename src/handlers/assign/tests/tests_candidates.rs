@@ -1,5 +1,7 @@
 //! Tests for `candidate_reviewers_from_names`
 
+use rust_team_data::v1::{GitHubTeam, TeamGitHub};
+
 use super::super::*;
 use crate::db::review_prefs::{RotationMode, upsert_repo_review_prefs, upsert_user_review_prefs};
 use crate::github::{GitHubUser, PullRequestNumber, UserId};
@@ -46,6 +48,23 @@ impl AssignCtx {
             });
         }
         self.teams = serde_json::value::from_value(teams_config).unwrap();
+        self
+    }
+
+    fn github_team(mut self, rust_team: &str, org: &str, github_name: &str) -> Self {
+        let team = self
+            .teams
+            .teams
+            .get_mut(rust_team)
+            .unwrap_or_else(|| panic!("Unknown team `{rust_team}`"));
+        team.github = Some(TeamGitHub {
+            teams: vec![GitHubTeam {
+                org: org.to_string(),
+                name: github_name.to_string(),
+                can_ping: false,
+                members: vec![],
+            }],
+        });
         self
     }
 
@@ -533,6 +552,7 @@ async fn groups_teams_users() {
     run_db_test(|ctx| async move {
         basic_test(ctx, config, issue().call())
             .teams(&teams)
+            .github_team("team2", "rust-lang", "team2")
             .check(
                 &["team1", "group1", "user3"],
                 Ok(&[
@@ -630,6 +650,67 @@ async fn invalid_org_doesnt_match() {
                 &["github/compiler"],
                 Err(FindReviewerError::TeamNotFound(
                     "github/compiler".to_string(),
+                )),
+            )
+            .await
+    })
+    .await;
+}
+
+#[tokio::test]
+async fn github_team_name_mismatch() {
+    let teams = toml::toml! {"project-trait-system-refactor"= ["t-user1"]};
+    let config = toml::Table::new();
+    run_db_test(|ctx| async move {
+        basic_test(ctx, config, issue().call())
+            .teams(&teams)
+            .github_team(
+                "project-trait-system-refactor",
+                "rust-lang",
+                "initiative-trait-system-refactor",
+            )
+            .check(
+                &["project-trait-system-refactor"],
+                Ok(&[
+                    reviewer("t-user1").expanded(&["project-trait-system-refactor"], &["t-user1"])
+                ]),
+            )
+            .await?
+            .check(
+                &["rust-lang/initiative-trait-system-refactor"],
+                Ok(&[reviewer("t-user1").expanded(
+                    &["rust-lang/initiative-trait-system-refactor"],
+                    &["t-user1"],
+                )]),
+            )
+            .await?
+            .check(
+                &["@rust-lang/initiative-trait-system-refactor"],
+                Ok(&[reviewer("t-user1").expanded(
+                    &["@rust-lang/initiative-trait-system-refactor"],
+                    &["t-user1"],
+                )]),
+            )
+            .await?
+            .check(
+                &["Rust-Lang/Initiative-Trait-System-Refactor"],
+                Ok(&[reviewer("t-user1").expanded(
+                    &["Rust-Lang/Initiative-Trait-System-Refactor"],
+                    &["t-user1"],
+                )]),
+            )
+            .await?
+            .check(
+                &["rust-lang/project-trait-system-refactor"],
+                Err(FindReviewerError::TeamNotFound(
+                    "rust-lang/project-trait-system-refactor".to_string(),
+                )),
+            )
+            .await?
+            .check(
+                &["other-org/initiative-trait-system-refactor"],
+                Err(FindReviewerError::TeamNotFound(
+                    "other-org/initiative-trait-system-refactor".to_string(),
                 )),
             )
             .await
