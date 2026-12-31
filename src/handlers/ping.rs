@@ -13,6 +13,8 @@ use crate::{
     errors::user_error,
     github::{self, Event},
     handlers::Context,
+    team_data::TeamClient,
+    utils::join_with_and,
 };
 use parser::command::ping::PingCommand;
 
@@ -25,6 +27,15 @@ pub(super) async fn handle_command(
     let is_team_member = matches!(ctx.team.is_team_member(&event.user().login).await, Ok(true));
 
     if !is_team_member {
+        let extra_teams = TeamClient::EXTRA_TEAMS_FOR_MEMBER_CHECK
+            .iter()
+            .map(|t| format!("`{t}`"))
+            .collect::<Vec<_>>();
+        if let Some(extra_teams) = join_with_and(&extra_teams) {
+            return user_error!(format!(
+                "Only Rust team members (including {extra_teams}) can ping teams."
+            ));
+        }
         return user_error!("Only Rust team members can ping teams.");
     }
 

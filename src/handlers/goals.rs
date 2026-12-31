@@ -6,6 +6,7 @@ use crate::{
     handlers::Context,
     jobs::Job,
     team_data::TeamClient,
+    utils::join_with_and,
     zulip::{
         Mention, MessageApiRequest, PingMode, api::Recipient, client::ZulipClient,
         format_zulip_mention,
@@ -139,13 +140,7 @@ impl<'gh> Owner<'gh> {
 }
 
 fn join_mentions(mentions: Vec<String>) -> Option<String> {
-    let joined = match mentions.as_slice() {
-        [] => return None,
-        [owner] => owner.clone(),
-        [first, second] => format!("{first} and {second}"),
-        [rest @ .., last] => format!("{}, and {last}", rest.iter().join(", ")),
-    };
-    Some(joined)
+    join_with_and(&mentions)
 }
 
 #[derive(Debug)]
