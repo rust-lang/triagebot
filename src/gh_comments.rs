@@ -4,14 +4,16 @@ use std::{fmt::Write, sync::LazyLock};
 
 use anyhow::Context as _;
 use axum::{
-    extract::{Path, State},
-    http::HeaderValue,
+    body::Body,
+    extract::{MatchedPath, Path, State, rejection::PathRejection},
+    http::{HeaderValue, Request},
+    middleware::Next,
     response::{IntoResponse, Response},
 };
 use chrono::Utc;
 use hyper::{
     HeaderMap, StatusCode,
-    header::{CACHE_CONTROL, CONTENT_SECURITY_POLICY, CONTENT_TYPE},
+    header::{CACHE_CONTROL, CONTENT_SECURITY_POLICY, CONTENT_TYPE, RETRY_AFTER},
 };
 use regex::Regex;
 
@@ -28,6 +30,10 @@ use crate::{
     handlers::Context,
     utils::{immutable_headers, is_known_and_public_repo},
 };
+
+pub const GH_COMMENTS_ROUTE: &str = "/gh-comments/{owner}/{repo}/{issue}";
+pub const GH_COMMENTS_ISSUES_ROUTE: &str = "/gh-comments/{owner}/{repo}/issues/{issue}";
+pub const GH_COMMENTS_PULL_ROUTE: &str = "/gh-comments/{owner}/{repo}/pull/{pr}";
 
 pub const STYLE_URL: &str = "/gh-comments/style@0.0.11.css";
 pub const MARKDOWN_URL: &str = "/gh-comments/github-markdown@20260616.css";
@@ -1138,4 +1144,189 @@ fn extract_id_from_github_link(url: &str) -> &str {
 
 fn avatar_extra_class(type_: &str) -> &str {
     if type_ == "Bot" { "avatar-bot" } else { "" }
+}
+
+fn is_valid_owner(s: &str) -> bool {
+    !s.is_empty() && s.chars().all(|c| c.is_ascii_alphanumeric() || c == '-')
+}
+
+fn is_valid_repo(s: &str) -> bool {
+    !s.is_empty()
+        && s != "."
+        && s != ".."
+        && s.chars()
+            .all(|c| c.is_ascii_alphanumeric() || c == '-' || c == '.' || c == '_')
+}
+
+pub async fn ratelimit_fallback(
+    matched_path: MatchedPath,
+    path: Result<Path<(String, String, u64)>, PathRejection>,
+    req: Request<Body>,
+    next: Next,
+) -> Response {
+    let category = match matched_path.as_str() {
+        GH_COMMENTS_ROUTE | GH_COMMENTS_ISSUES_ROUTE => "issues",
+        GH_COMMENTS_PULL_ROUTE => "pull",
+        _ => return next.run(req).await,
+    };
+
+    let Ok(Path((owner, repo, id))) = path else {
+        return next.run(req).await;
+    };
+    if !is_valid_owner(&owner) || !is_valid_repo(&repo) || id == 0 {
+        return next.run(req).await;
+    }
+
+    let github_thread_url = format!("https://github.com/{owner}/{repo}/{category}/{id}");
+
+    let response = next.run(req).await;
+    let status = response.status();
+
+    if !matches!(
+        status,
+        StatusCode::TOO_MANY_REQUESTS | StatusCode::SERVICE_UNAVAILABLE
+    ) {
+        return response;
+    }
+
+    let mut headers = HeaderMap::new();
+    headers.insert(
+        CONTENT_TYPE,
+        HeaderValue::from_static("text/html; charset=utf-8"),
+    );
+    headers.insert(
+        CONTENT_SECURITY_POLICY,
+        HeaderValue::from_static("default-src 'none'"),
+    );
+    if let Some(retry_after) = response.headers().get(RETRY_AFTER) {
+        headers.insert(RETRY_AFTER, retry_after.clone());
+    }
+
+    let html = format!(
+        "<!DOCTYPE html><html><body>\
+         <p>Rate limit reached; try again later.</p>\
+         <p>You can use <a href=\"{github_thread_url}\">GitHub</a></p>\
+         </body></html>"
+    );
+
+    (status, headers, html).into_response()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use axum::{Router, routing::get};
+    use http_body_util::BodyExt;
+    use tower::ServiceExt;
+
+    #[tokio::test]
+    async fn test_ratelimit_fallback() {
+        let app = Router::new()
+            .route(
+                GH_COMMENTS_ROUTE,
+                get(|| async {
+                    (
+                        StatusCode::TOO_MANY_REQUESTS,
+                        [(RETRY_AFTER, "5")],
+                        "too fast",
+                    )
+                }),
+            )
+            .route(
+                GH_COMMENTS_PULL_ROUTE,
+                get(|| async { StatusCode::SERVICE_UNAVAILABLE }),
+            )
+            .route(
+                GH_COMMENTS_ISSUES_ROUTE,
+                get(|| async { (StatusCode::OK, "ok") }),
+            )
+            .route(
+                "/gha-logs/{owner}/{repo}/{id}",
+                get(|| async { (StatusCode::TOO_MANY_REQUESTS, "raw 429") }),
+            )
+            .route_layer(axum::middleware::from_fn(ratelimit_fallback));
+
+        let response = app
+            .clone()
+            .oneshot(
+                Request::builder()
+                    .uri("/gh-comments/rust-lang/rust/67")
+                    .body(Body::empty())
+                    .unwrap(),
+            )
+            .await
+            .unwrap();
+
+        assert_eq!(response.status(), StatusCode::TOO_MANY_REQUESTS);
+        assert_eq!(response.headers().get(RETRY_AFTER).unwrap(), "5");
+        assert_eq!(
+            response.headers().get(CONTENT_TYPE).unwrap(),
+            "text/html; charset=utf-8"
+        );
+        let bytes = response.into_body().collect().await.unwrap().to_bytes();
+        let body = std::str::from_utf8(&bytes).unwrap();
+        assert!(body.contains("https://github.com/rust-lang/rust/issues/67"));
+
+        let response = app
+            .clone()
+            .oneshot(
+                Request::builder()
+                    .uri("/gh-comments/rust-lang/rust/issues/123")
+                    .body(Body::empty())
+                    .unwrap(),
+            )
+            .await
+            .unwrap();
+        assert_eq!(response.status(), StatusCode::OK);
+        let bytes = response.into_body().collect().await.unwrap().to_bytes();
+        assert_eq!(std::str::from_utf8(&bytes).unwrap(), "ok");
+
+        let response = app
+            .clone()
+            .oneshot(
+                Request::builder()
+                    .uri("/gh-comments/rust-lang/rust/pull/1040")
+                    .body(Body::empty())
+                    .unwrap(),
+            )
+            .await
+            .unwrap();
+        assert_eq!(response.status(), StatusCode::SERVICE_UNAVAILABLE);
+        let bytes = response.into_body().collect().await.unwrap().to_bytes();
+        let body = std::str::from_utf8(&bytes).unwrap();
+        assert!(body.contains("https://github.com/rust-lang/rust/pull/1040"));
+
+        let response = app
+            .clone()
+            .oneshot(
+                Request::builder()
+                    .uri("/gha-logs/rust-lang/rust/999")
+                    .body(Body::empty())
+                    .unwrap(),
+            )
+            .await
+            .unwrap();
+        assert_eq!(response.status(), StatusCode::TOO_MANY_REQUESTS);
+        let bytes = response.into_body().collect().await.unwrap().to_bytes();
+        assert_eq!(std::str::from_utf8(&bytes).unwrap(), "raw 429");
+
+        for uri in [
+            "/gh-comments/rust_lang/rust/1",
+            "/gh-comments/rust-lang/rust/0",
+            "/gh-comments/rust-lang/rust/abc",
+        ] {
+            let response = app
+                .clone()
+                .oneshot(Request::builder().uri(uri).body(Body::empty()).unwrap())
+                .await
+                .unwrap();
+            assert_eq!(response.status(), StatusCode::TOO_MANY_REQUESTS);
+            let bytes = response.into_body().collect().await.unwrap().to_bytes();
+            assert_eq!(
+                std::str::from_utf8(&bytes).unwrap(),
+                "too fast",
+                "uri: {uri}"
+            );
+        }
+    }
 }
