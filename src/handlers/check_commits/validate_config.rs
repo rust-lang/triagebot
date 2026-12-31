@@ -4,10 +4,12 @@
 use crate::{
     config::{CONFIG_FILE_NAME, Config, MentionsEntryConfig, MentionsEntryType},
     github::FileDiff,
-    handlers::{Context, IssuesEvent},
+    handlers::{Context, IssuesEvent, shortcut::ADDABLE_LABELS},
     utils::{ModifiedPathMatcher, PathMatcherError},
 };
 use anyhow::{Context as _, bail};
+use std::collections::{BTreeMap, BTreeSet};
+use tracing as log;
 
 pub(super) async fn validate_config(
     ctx: &Context,
@@ -57,10 +59,52 @@ pub(super) async fn validate_config(
             )))
         }
         Ok(config) => match validate_parsed_config(&config) {
-            Ok(()) => Ok(None),
+            Ok(()) => Ok(validate_labels(ctx, event, &config).await),
             Err(err) => Ok(Some(err)),
         },
     }
+}
+
+fn configured_labels(config: &Config) -> BTreeMap<&str, BTreeSet<String>> {
+    let ping = config.ping.iter().flat_map(|c| c.labels());
+    let autolabel = config.autolabel.iter().flat_map(|c| c.labels());
+    let relabel = config.relabel.iter().flat_map(|c| c.labels());
+    let shortcut = config.shortcut.iter().flat_map(|_| {
+        ADDABLE_LABELS
+            .into_iter()
+            .map(|label| ("[shortcut]".to_string(), label))
+    });
+
+    let mut labels: BTreeMap<&str, BTreeSet<String>> = BTreeMap::new();
+    for (section, label) in ping.chain(autolabel).chain(relabel).chain(shortcut) {
+        labels.entry(label).or_default().insert(section);
+    }
+    labels
+}
+
+async fn validate_labels(ctx: &Context, event: &IssuesEvent, config: &Config) -> Option<String> {
+    let mut missing = Vec::new();
+
+    for (label, sections) in configured_labels(config) {
+        match event.issue.repository().has_label(&ctx.github, label).await {
+            Ok(true) => {}
+            Ok(false) => {
+                let sections = Vec::from_iter(sections).join("`, `");
+                missing.push(format!("- `{label}` (`{sections}`)"));
+            }
+            Err(err) => log::warn!("failed to check if label `{label}` exists: {err:?}"),
+        }
+    }
+
+    if missing.is_empty() {
+        return None;
+    }
+
+    let missing = missing.join("\n");
+    Some(format!(
+        "Invalid `triagebot.toml`:\n\
+        Labels that don't exist in this repository:\n{missing}"
+    ))
 }
 
 fn validate_parsed_config(config: &Config) -> Result<(), String> {
@@ -210,4 +254,28 @@ fn translate_position(input: &str, index: usize) -> (usize, usize) {
     let column = column + column_offset;
 
     (line + 1, column + 1)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn configured_labels_merges_sections() {
+        let config = r#"
+            [shortcut]
+
+            [ping.a]
+            message = "a"
+            label = "S-blocked"
+        "#;
+        let config = toml::from_str::<Config>(config).unwrap();
+        let labels = configured_labels(&config);
+        assert_eq!(labels.len(), 3);
+        assert!(!labels.contains_key("S-inactive"));
+        assert_eq!(
+            Vec::from_iter(&labels["S-blocked"]),
+            ["[ping.a]", "[shortcut]"]
+        );
+    }
 }
