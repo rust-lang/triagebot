@@ -31,9 +31,9 @@ use axum::response::IntoResponse;
 use chrono::{DateTime, Duration, Utc};
 use itertools::Itertools;
 use regex::Regex;
-use rust_team_data::v1::{TeamKind, TeamMember};
+use rust_team_data::v1::{People, Person, TeamKind, TeamMember, Teams};
 use secrecy::{ExposeSecret, SecretString};
-use std::cmp::{Ordering, Reverse};
+use std::cmp::Reverse;
 use std::collections::{HashMap, HashSet};
 use std::fmt::Write as _;
 use std::sync::{Arc, LazyLock};
@@ -948,90 +948,254 @@ fn analyze_pr_stats(
     }
 }
 
-async fn team_status_cmd(
-    ctx: &Context,
-    team_name: &str,
-    repo: &str,
-) -> anyhow::Result<Option<String>> {
-    use std::fmt::Write;
+#[derive(Debug, PartialEq, Eq)]
+struct StatsMember {
+    github: String,
+    name: String,
+    github_id: Option<u64>,
+    expanded_from_team: Option<String>,
+}
 
-    let Some(team) = ctx.team.get_team(team_name).await? else {
-        return Ok(Some(format!("Team {team_name} not found")));
-    };
+impl StatsMember {
+    fn from_team_member(member: &TeamMember, team_name: &str) -> Self {
+        Self {
+            github: member.github.clone(),
+            name: member.name.clone(),
+            github_id: Some(member.github_id),
+            expanded_from_team: Some(team_name.to_string()),
+        }
+    }
+}
 
-    let mut members = team.members;
-    members.sort_by(|a, b| a.github.cmp(&b.github));
+/// Normalizes a user-supplied `team-stats` query name against Rust teams and repository
+/// adhoc groups using the same prefix rules as PR assignment (`@`, `<org>/`, `t-`/`T-`).
+/// Returns `(canonical_team_name, canonical_adhoc_group_name)`.
+fn resolve_stats_target_names<'a>(
+    query: &'a str,
+    repo_org: &str,
+    teams: &'a Teams,
+    adhoc_groups: Option<&HashMap<String, Vec<String>>>,
+) -> (Option<&'a str>, Option<&'a str>) {
+    let team_name =
+        crate::handlers::assign::get_team_from_request(teams, query).map(|team| team.name.as_str());
+    let group_candidate = crate::handlers::assign::strip_organization_prefix(repo_org, query);
+    let adhoc_name = adhoc_groups.and_then(|groups| {
+        [Some(group_candidate), team_name]
+            .into_iter()
+            .flatten()
+            .find(|name| groups.contains_key(*name))
+    });
+    (team_name, adhoc_name)
+}
 
-    let usernames: Vec<&str> = members
+/// Recursively expands an adhoc group definition into a sorted, deduplicated list of members.
+/// Entries in an adhoc group may be nested adhoc groups, Rust team names, or `@username` handles.
+fn expand_adhoc_group(
+    group_name: &str,
+    adhoc_groups: &HashMap<String, Vec<String>>,
+    teams: &Teams,
+    people: &People,
+    repo_org: &str,
+) -> Option<Vec<StatsMember>> {
+    let initial_members = adhoc_groups.get(group_name)?;
+
+    let people_by_lower: HashMap<String, (&str, &Person)> = people
+        .people
         .iter()
+        .map(|(login, person)| (login.to_lowercase(), (login.as_str(), person)))
+        .collect();
+
+    let mut seen_groups: HashSet<&str> = HashSet::from([group_name]);
+    let mut members_by_lower: HashMap<String, StatsMember> = HashMap::new();
+    let mut to_expand: Vec<&str> = initial_members.iter().map(String::as_str).collect();
+
+    while let Some(entry) = to_expand.pop() {
+        let maybe_group = crate::handlers::assign::strip_organization_prefix(repo_org, entry);
+        let maybe_team = crate::handlers::assign::get_team_from_request(teams, entry);
+        let maybe_user = entry.strip_prefix('@').unwrap_or(entry);
+
+        if let Some(sub_group) = adhoc_groups.get(maybe_group) {
+            if seen_groups.insert(maybe_group) {
+                to_expand.extend(sub_group.iter().map(String::as_str));
+            }
+            continue;
+        }
+
+        if let Some(team) = maybe_team {
+            for member in &team.members {
+                let lower = member.github.to_lowercase();
+                members_by_lower.insert(lower, StatsMember::from_team_member(member, &team.name));
+            }
+            continue;
+        }
+
+        if maybe_user.contains('/') {
+            continue;
+        }
+
+        let lower = maybe_user.to_lowercase();
+        members_by_lower.entry(lower.clone()).or_insert_with(|| {
+            if let Some((canonical_login, person)) = people_by_lower.get(&lower) {
+                StatsMember {
+                    github: (*canonical_login).to_string(),
+                    name: person.name.clone(),
+                    github_id: Some(person.github_id),
+                    expanded_from_team: None,
+                }
+            } else {
+                StatsMember {
+                    github: maybe_user.to_string(),
+                    name: String::new(),
+                    github_id: None,
+                    expanded_from_team: None,
+                }
+            }
+        });
+    }
+
+    let mut members: Vec<StatsMember> = members_by_lower.into_values().collect();
+    members.sort_by(|a, b| a.github.cmp(&b.github));
+    Some(members)
+}
+
+async fn team_status_cmd(ctx: &Context, query: &str, repo: &str) -> anyhow::Result<Option<String>> {
+    let teams = ctx.team.teams().await?;
+
+    let repo_info = ctx
+        .github
+        .repository(repo)
+        .await
+        .context("failed retrieving the repository informations")?;
+    let config = match crate::config::get(&ctx.github, &repo_info).await {
+        Ok(config) => Some(config),
+        Err(crate::config::ConfigurationError::Missing) => None,
+        Err(err) => return Err(err).context("failed to get triagebot configuration"),
+    };
+    let repo_org = repo_info.owner();
+    let adhoc_groups = config
+        .as_deref()
+        .and_then(|c| c.assign.as_ref())
+        .map(|a| &a.adhoc_groups);
+
+    let (canonical_team_name, canonical_adhoc_name) =
+        resolve_stats_target_names(query, repo_org, &teams, adhoc_groups);
+
+    if canonical_team_name.is_none() && canonical_adhoc_name.is_none() {
+        return Ok(Some(format!("Team or adhoc group `{query}` not found")));
+    }
+
+    let team_members: Option<Vec<StatsMember>> = canonical_team_name.and_then(|team_name| {
+        teams.teams.get(team_name).map(|team| {
+            let mut members: Vec<StatsMember> = team
+                .members
+                .iter()
+                .map(|member| StatsMember::from_team_member(member, team_name))
+                .collect();
+            members.sort_by(|a, b| a.github.cmp(&b.github));
+            members
+        })
+    });
+
+    let adhoc_members: Option<Vec<StatsMember>> =
+        if let (Some(group_name), Some(groups)) = (canonical_adhoc_name, adhoc_groups) {
+            let people = ctx.team.people().await?;
+            expand_adhoc_group(group_name, groups, &teams, &people, repo_org)
+        } else {
+            None
+        };
+
+    // Collect deduplicated usernames from both the team and adhoc group (if present)
+    // so we only query the database once.
+    let mut seen_usernames = HashSet::new();
+    let usernames: Vec<&str> = team_members
+        .iter()
+        .flatten()
+        .chain(adhoc_members.iter().flatten())
+        .filter(|member| seen_usernames.insert(member.github.to_lowercase()))
         .map(|member| member.github.as_str())
         .collect();
 
     let db = ctx.db.get().await;
-    let review_prefs = get_review_prefs_batch(&db, &usernames)
+    let review_prefs: HashMap<String, ReviewPreferences> = get_review_prefs_batch(&db, &usernames)
         .await
-        .context("cannot load review preferences")?;
+        .context("cannot load review preferences")?
+        .into_iter()
+        .map(|(username, prefs)| (username.to_lowercase(), prefs))
+        .collect();
 
-    // If a repository name was provided then check for an adhoc group named after that team in
-    // that repository's `triagebot.toml` and require that team members be in that list to be
-    // considered on rotation.
-    let adhoc_group: Option<Vec<String>> = {
-        let repo = ctx
-            .github
-            .repository(repo)
-            .await
-            .context("failed retrieving the repository informations")?;
-        let config = crate::config::get(&ctx.github, &repo)
-            .await
-            .context("failed to get triagebot configuration")?;
-        if let Some(adhoc_group) = config
-            .assign
-            .as_ref()
-            .and_then(|a| a.adhoc_groups.get(team_name))
-        {
-            Some(
-                adhoc_group
-                    .into_iter()
-                    .map(|reviewer| {
-                        // Adhoc groups reviewers are by convention prefixed with `@`, let's
-                        // strip it to avoid issues with unprefixed GitHub handles.
-                        //
-                        // Also lowercase the reviewer, in case it has a different
-                        // casing between our different sources.
-                        reviewer
-                            .strip_prefix('@')
-                            .unwrap_or(reviewer)
-                            .to_lowercase()
-                    })
-                    .collect(),
-            )
-        } else {
-            None
-        }
-    };
+    let adhoc_usernames: Option<HashSet<String>> = adhoc_members.as_ref().map(|members| {
+        members
+            .iter()
+            .map(|member| member.github.to_lowercase())
+            .collect()
+    });
 
     let workqueue_arc = ctx
         .workqueue_map
         .get(repo)
         .unwrap_or_else(|| Arc::new(tokio::sync::RwLock::new(ReviewerWorkqueue::default())));
     let workqueue = workqueue_arc.read().await;
-    let total_assigned: u64 = members
-        .iter()
-        .map(|member| workqueue.assigned_pr_count(member.github_id))
-        .sum();
+
+    let mut sections = Vec::new();
+    if let (Some(team_name), Some(members)) = (canonical_team_name, &team_members) {
+        let header = format!("`{team_name}` team stats for the `{repo}` repository:");
+        sections.push(format_stats_section(
+            &header,
+            members,
+            &review_prefs,
+            repo,
+            adhoc_usernames.as_ref(),
+            &workqueue,
+        ));
+    }
+    if let (Some(group_name), Some(members)) = (canonical_adhoc_name, &adhoc_members) {
+        let header = format!("`{group_name}` adhoc group stats for the `{repo}` repository:");
+        sections.push(format_stats_section(
+            &header,
+            members,
+            &review_prefs,
+            repo,
+            None,
+            &workqueue,
+        ));
+    }
+
+    Ok(Some(sections.join("---\n\n")))
+}
+
+fn resolve_assigned_pr_count(
+    member: &StatsMember,
+    review_prefs: &HashMap<String, ReviewPreferences>,
+    workqueue: &ReviewerWorkqueue,
+) -> Option<u64> {
+    member
+        .github_id
+        .or_else(|| {
+            review_prefs
+                .get(&member.github.to_lowercase())
+                .map(|prefs| prefs.user_id)
+        })
+        .map(|id| workqueue.assigned_pr_count(id))
+}
+
+fn format_stats_section(
+    header: &str,
+    members: &[StatsMember],
+    review_prefs: &HashMap<String, ReviewPreferences>,
+    repo: &str,
+    adhoc_group: Option<&HashSet<String>>,
+    workqueue: &ReviewerWorkqueue,
+) -> String {
+    let assigned_count =
+        |member: &StatsMember| resolve_assigned_pr_count(member, review_prefs, workqueue);
+
+    let total_assigned: u64 = members.iter().filter_map(assigned_count).sum();
 
     let mut available = vec![];
     let mut full_capacity = vec![];
     let mut off_rotation = vec![];
-    for member in &members {
-        let status = get_reviewer_status(
-            member,
-            &review_prefs,
-            repo,
-            team_name,
-            adhoc_group.as_ref(),
-            &workqueue,
-        );
+    for member in members {
+        let status = get_reviewer_status(member, review_prefs, repo, adhoc_group, workqueue);
 
         match status {
             ReviewerStatus::Available => available.push((member, status)),
@@ -1039,51 +1203,36 @@ async fn team_status_cmd(
             status => off_rotation.push((member, status)),
         }
     }
-    available.sort_by_key(|(member, _)| Reverse(workqueue.assigned_pr_count(member.github_id)));
-    full_capacity.sort_by_key(|(member, _)| Reverse(workqueue.assigned_pr_count(member.github_id)));
-    off_rotation.sort_by(|(member_a, status_a), (member_b, status_b)| {
-        // Order by off rotation reason first
-        match (status_a, status_b) {
-            (ReviewerStatus::OffRotationGlobally, ReviewerStatus::OffRotationThroughTeam) => {
-                return Ordering::Less;
-            }
-            (ReviewerStatus::OffRotationThroughTeam, ReviewerStatus::OffRotationGlobally) => {
-                return Ordering::Greater;
-            }
-            _ => {}
-        }
-
-        // Then by assigned PR count
-        workqueue
-            .assigned_pr_count(member_a.github_id)
-            .cmp(&workqueue.assigned_pr_count(member_b.github_id))
-            .reverse()
+    available.sort_by_key(|(member, _)| Reverse(assigned_count(member)));
+    full_capacity.sort_by_key(|(member, _)| Reverse(assigned_count(member)));
+    off_rotation.sort_by_key(|(member, status)| {
+        (status.off_rotation_rank(), Reverse(assigned_count(member)))
     });
 
-    let format_row = |(member, status): (&TeamMember, ReviewerStatus)| {
-        let review_prefs = review_prefs.get(member.github.as_str());
+    let format_row = |(member, status): (&StatsMember, ReviewerStatus<'_>)| {
+        let review_prefs = review_prefs.get(&member.github.to_lowercase());
         let max_capacity = review_prefs
             .as_ref()
             .and_then(|prefs| prefs.repo_review_prefs.get(repo))
             .and_then(|prefs| prefs.max_assigned_prs)
             .map(|c| c.to_string());
         let max_capacity = max_capacity.as_deref().unwrap_or("unlimited");
-        let assigned_prs = workqueue.assigned_pr_count(member.github_id);
-        let status = match status {
-            ReviewerStatus::Available => format_args!(":check:"),
-            ReviewerStatus::FullCapacity => format_args!(":stop_sign:"),
-            ReviewerStatus::NotInAdhocGroup => format_args!("Not in adhoc group"),
-            ReviewerStatus::OffRotationGlobally => format_args!("Off (global)"),
-            ReviewerStatus::OffRotationThroughTeam => format_args!("Off ({team_name})"),
+        let assigned_prs = assigned_count(member)
+            .map(|c| c.to_string())
+            .unwrap_or_else(|| "?".to_string());
+        let display_name = if member.name.is_empty() {
+            "—"
+        } else {
+            member.name.as_str()
         };
 
         format!(
-            "| `{}` | {} | `{assigned_prs}` | `{max_capacity}` | {status} |",
-            member.github, member.name
+            "| `{}` | {display_name} | `{assigned_prs}` | `{max_capacity}` | {status} |",
+            member.github
         )
     };
     let write_table = |msg: &mut String,
-                       members: Vec<(&TeamMember, ReviewerStatus)>,
+                       members: Vec<(&StatsMember, ReviewerStatus<'_>)>,
                        title: &str,
                        align_left: bool| {
         if members.is_empty() {
@@ -1104,7 +1253,7 @@ async fn team_status_cmd(
 
     // e.g. 2 members, 5 PRs assigned
     let mut msg = format!(
-        r#"`{team_name}` team stats for the `{repo}` repository:
+        r#"{header}
 {} {}, {} {} assigned
 
 "#,
@@ -1117,48 +1266,68 @@ async fn team_status_cmd(
     write_table(&mut msg, full_capacity, "Full capacity", false);
     write_table(&mut msg, off_rotation, "Off rotation", true);
 
-    Ok(Some(msg))
+    msg
 }
 
-enum ReviewerStatus {
+enum ReviewerStatus<'a> {
     Available,
     FullCapacity,
     NotInAdhocGroup,
     OffRotationGlobally,
-    OffRotationThroughTeam,
+    OffRotationThroughTeam(&'a str),
 }
 
-fn get_reviewer_status(
-    member: &TeamMember,
-    review_prefs: &HashMap<&str, ReviewPreferences>,
+impl ReviewerStatus<'_> {
+    fn off_rotation_rank(&self) -> u8 {
+        match self {
+            ReviewerStatus::OffRotationGlobally => 0,
+            ReviewerStatus::OffRotationThroughTeam(_) => 1,
+            ReviewerStatus::NotInAdhocGroup => 2,
+            ReviewerStatus::Available | ReviewerStatus::FullCapacity => 3,
+        }
+    }
+}
+
+impl std::fmt::Display for ReviewerStatus<'_> {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            ReviewerStatus::Available => f.write_str(":check:"),
+            ReviewerStatus::FullCapacity => f.write_str(":stop_sign:"),
+            ReviewerStatus::NotInAdhocGroup => f.write_str("Not in adhoc group"),
+            ReviewerStatus::OffRotationGlobally => f.write_str("Off (global)"),
+            ReviewerStatus::OffRotationThroughTeam(team) => write!(f, "Off ({team})"),
+        }
+    }
+}
+
+fn get_reviewer_status<'a>(
+    member: &'a StatsMember,
+    review_prefs: &HashMap<String, ReviewPreferences>,
     repo: &str,
-    team_name: &str,
-    adhoc_group: Option<&Vec<String>>,
+    adhoc_group: Option<&HashSet<String>>,
     workqueue: &ReviewerWorkqueue,
-) -> ReviewerStatus {
-    let prefs = review_prefs.get(member.github.as_str());
+) -> ReviewerStatus<'a> {
+    let lower = member.github.to_lowercase();
+    let prefs = review_prefs.get(&lower);
     let rotation_mode = prefs.map(|prefs| prefs.rotation_mode).unwrap_or_default();
-    let team_rotation_mode = prefs
-        .and_then(|prefs| prefs.team_review_prefs.get(team_name))
-        .map(|prefs| prefs.rotation_mode)
-        .unwrap_or_default();
+    let off_rotation_team = member.expanded_from_team.as_deref().filter(|team| {
+        prefs
+            .and_then(|prefs| prefs.team_review_prefs.get(*team))
+            .is_some_and(|prefs| !matches!(prefs.rotation_mode, RotationMode::OnRotation))
+    });
     let in_adhoc_group = adhoc_group
-        .as_ref()
-        .map(|reviewers| reviewers.contains(&member.github.to_lowercase()))
+        .map(|reviewers| reviewers.contains(&lower))
         .unwrap_or(true);
-    let capacity_is_full = if let Some(capacity) = prefs
+    let assigned_prs = resolve_assigned_pr_count(member, review_prefs, workqueue);
+    let capacity_is_full = prefs
         .and_then(|prefs| prefs.repo_review_prefs.get(repo))
         .and_then(|prefs| prefs.max_assigned_prs)
-        && capacity <= workqueue.assigned_pr_count(member.github_id) as u32
-    {
-        true
-    } else {
-        false
-    };
+        .zip(assigned_prs)
+        .is_some_and(|(capacity, assigned)| capacity <= assigned as u32);
     if !in_adhoc_group {
         ReviewerStatus::NotInAdhocGroup
-    } else if !matches!(team_rotation_mode, RotationMode::OnRotation) {
-        ReviewerStatus::OffRotationThroughTeam
+    } else if let Some(team) = off_rotation_team {
+        ReviewerStatus::OffRotationThroughTeam(team)
     } else if !matches!(rotation_mode, RotationMode::OnRotation) {
         ReviewerStatus::OffRotationGlobally
     } else if capacity_is_full {
@@ -1959,5 +2128,331 @@ fn truncate_and_normalize(text: &str, max_len: usize) -> String {
     } else {
         let truncated: String = normalized.chars().take(max_len - 1).collect();
         format!("{truncated}…")
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::db::review_prefs::{UserRepoReviewPreferences, UserTeamReviewPreferences};
+    use crate::handlers::pr_tracking::AssignedPullRequest;
+    use rust_team_data::v1::{GitHubTeam, Team, TeamGitHub};
+
+    fn stats_member(
+        github: &str,
+        name: &str,
+        github_id: Option<u64>,
+        team: Option<&str>,
+    ) -> StatsMember {
+        StatsMember {
+            github: github.to_string(),
+            name: name.to_string(),
+            github_id,
+            expanded_from_team: team.map(str::to_string),
+        }
+    }
+
+    fn make_person(name: &str, github_id: u64) -> Person {
+        Person {
+            name: name.to_string(),
+            email: None,
+            github_id,
+            github_sponsors: false,
+        }
+    }
+
+    fn make_team(name: &str, members: Vec<(&str, &str, u64)>) -> Team {
+        Team {
+            name: name.to_string(),
+            kind: TeamKind::Team,
+            subteam_of: None,
+            top_level: None,
+            members: members
+                .into_iter()
+                .map(|(github, name, github_id)| TeamMember {
+                    name: name.to_string(),
+                    github: github.to_string(),
+                    github_id,
+                    is_lead: false,
+                    roles: vec![],
+                    google_workspace: None,
+                })
+                .collect(),
+            alumni: vec![],
+            github: Some(TeamGitHub {
+                teams: vec![GitHubTeam {
+                    org: "rust-lang".to_string(),
+                    name: format!("t-{name}"),
+                    can_ping: false,
+                    members: vec![],
+                }],
+            }),
+            website_data: None,
+            roles: vec![],
+            google_workspace_saml_group: None,
+        }
+    }
+
+    #[test]
+    fn resolve_stats_target_names_handles_prefixes() {
+        let teams = Teams {
+            teams: [
+                (
+                    "compiler".to_string(),
+                    make_team("compiler", vec![("oli-obk", "Oliver", 1)]),
+                ),
+                (
+                    "libs".to_string(),
+                    make_team("libs", vec![("alice", "Alice", 2)]),
+                ),
+            ]
+            .into_iter()
+            .collect(),
+        };
+        let adhoc_groups = HashMap::from([
+            ("libs".to_string(), vec!["@alice".to_string()]),
+            ("libs-extra".to_string(), vec!["@bob".to_string()]),
+        ]);
+        let groups = Some(&adhoc_groups);
+
+        for (query, expected) in [
+            ("compiler", (Some("compiler"), None)),
+            ("T-compiler", (Some("compiler"), None)),
+            ("@rust-lang/t-compiler", (Some("compiler"), None)),
+            ("libs-extra", (None, Some("libs-extra"))),
+            ("@rust-lang/libs-extra", (None, Some("libs-extra"))),
+            ("libs", (Some("libs"), Some("libs"))),
+            ("@rust-lang/libs", (None, Some("libs"))),
+            ("T-libs", (Some("libs"), Some("libs"))),
+            ("@rust-lang/t-libs", (Some("libs"), Some("libs"))),
+            ("nonexistent", (None, None)),
+        ] {
+            assert_eq!(
+                resolve_stats_target_names(query, "rust-lang", &teams, groups),
+                expected,
+                "query: {query}"
+            );
+        }
+    }
+
+    #[test]
+    fn expand_adhoc_group_resolves_entries_and_cycles() {
+        let adhoc_groups = HashMap::from([
+            (
+                "libs".to_string(),
+                vec![
+                    "@Mark-Simulacrum".to_string(),
+                    "@libs-extra".to_string(),
+                    "@rust-lang/t-libs-contributors".to_string(),
+                    "T-compiler".to_string(),
+                    "@external-user".to_string(),
+                    "@mark-simulacrum".to_string(),
+                    "other-org/unknown-team".to_string(),
+                ],
+            ),
+            (
+                "libs-extra".to_string(),
+                vec!["@workingjubilee".to_string(), "libs".to_string()],
+            ),
+            (
+                "user-then-team".to_string(),
+                vec!["@jhpratt".to_string(), "libs-contributors".to_string()],
+            ),
+            (
+                "team-then-user".to_string(),
+                vec!["libs-contributors".to_string(), "@jhpratt".to_string()],
+            ),
+        ]);
+        let teams = Teams {
+            teams: [
+                (
+                    "libs-contributors".to_string(),
+                    make_team("libs-contributors", vec![("jhpratt", "Jacob Pratt", 3)]),
+                ),
+                (
+                    "compiler".to_string(),
+                    make_team("compiler", vec![("oli-obk", "Oliver Schneider", 4)]),
+                ),
+            ]
+            .into_iter()
+            .collect(),
+        };
+        let people = People {
+            people: [
+                (
+                    "Mark-Simulacrum".to_string(),
+                    make_person("Mark Rousskov", 1),
+                ),
+                (
+                    "workingjubilee".to_string(),
+                    make_person("Jubilee Young", 2),
+                ),
+            ]
+            .into_iter()
+            .collect(),
+        };
+
+        assert_eq!(
+            expand_adhoc_group("libs", &adhoc_groups, &teams, &people, "rust-lang").unwrap(),
+            vec![
+                stats_member("Mark-Simulacrum", "Mark Rousskov", Some(1), None),
+                stats_member("external-user", "", None, None),
+                stats_member("jhpratt", "Jacob Pratt", Some(3), Some("libs-contributors")),
+                stats_member("oli-obk", "Oliver Schneider", Some(4), Some("compiler")),
+                stats_member("workingjubilee", "Jubilee Young", Some(2), None),
+            ]
+        );
+        let overlap = vec![stats_member(
+            "jhpratt",
+            "Jacob Pratt",
+            Some(3),
+            Some("libs-contributors"),
+        )];
+        assert_eq!(
+            expand_adhoc_group(
+                "user-then-team",
+                &adhoc_groups,
+                &teams,
+                &people,
+                "rust-lang"
+            )
+            .unwrap(),
+            overlap
+        );
+        assert_eq!(
+            expand_adhoc_group(
+                "team-then-user",
+                &adhoc_groups,
+                &teams,
+                &people,
+                "rust-lang"
+            )
+            .unwrap(),
+            overlap
+        );
+        assert!(
+            expand_adhoc_group("nonexistent", &adhoc_groups, &teams, &people, "rust-lang")
+                .is_none()
+        );
+    }
+
+    #[test]
+    fn format_stats_section_renders_statuses_and_external_users() {
+        let make_prs = |count: u64| {
+            (1..=count)
+                .map(|n| {
+                    (
+                        n,
+                        AssignedPullRequest {
+                            title: format!("PR {n}"),
+                        },
+                    )
+                })
+                .collect()
+        };
+        let prefs = |user_id, rotation_mode, team: Option<&str>, max_assigned_prs: Option<u32>| {
+            ReviewPreferences {
+                user_id,
+                rotation_mode,
+                team_review_prefs: team
+                    .map(|t| {
+                        HashMap::from([(
+                            t.to_string(),
+                            UserTeamReviewPreferences {
+                                rotation_mode: RotationMode::OffRotation,
+                            },
+                        )])
+                    })
+                    .unwrap_or_default(),
+                repo_review_prefs: max_assigned_prs
+                    .map(|limit| {
+                        HashMap::from([(
+                            "rust-lang/rust".to_string(),
+                            UserRepoReviewPreferences {
+                                max_assigned_prs: Some(limit),
+                            },
+                        )])
+                    })
+                    .unwrap_or_default(),
+            }
+        };
+
+        let review_prefs = HashMap::from([
+            (
+                "external".to_string(),
+                prefs(99, RotationMode::OnRotation, None, Some(1)),
+            ),
+            (
+                "direct".to_string(),
+                prefs(2, RotationMode::OnRotation, Some("libs"), None),
+            ),
+            (
+                "from-team".to_string(),
+                prefs(3, RotationMode::OnRotation, Some("libs-contributors"), None),
+            ),
+            (
+                "frank".to_string(),
+                prefs(10, RotationMode::OffRotation, None, None),
+            ),
+            (
+                "heidi".to_string(),
+                prefs(12, RotationMode::OnRotation, Some("libs"), None),
+            ),
+        ]);
+        let workqueue = ReviewerWorkqueue::new(HashMap::from([
+            (99, make_prs(1)),
+            (10, make_prs(1)),
+            (11, make_prs(2)),
+            (12, make_prs(3)),
+        ]));
+
+        // Adhoc section: external user_id fallback, unknown external `?`/`—`, and team origin.
+        let adhoc_members = vec![
+            stats_member("external", "", None, None),
+            stats_member("unknown", "", None, None),
+            stats_member("direct", "Direct", Some(2), None),
+            stats_member("from-team", "From Team", Some(3), Some("libs-contributors")),
+        ];
+        let adhoc_section = format_stats_section(
+            "`libs` adhoc group stats for the `rust-lang/rust` repository:",
+            &adhoc_members,
+            &review_prefs,
+            "rust-lang/rust",
+            None,
+            &workqueue,
+        );
+        assert!(adhoc_section.contains("4 members, 1 PR assigned"));
+        assert!(adhoc_section.contains("| `external` | — | `1` | `1` | :stop_sign: |"));
+        assert!(adhoc_section.contains("| `unknown` | — | `?` | `unlimited` | :check: |"));
+        assert!(adhoc_section.contains("| `direct` | Direct | `0` | `unlimited` | :check: |"));
+        assert!(
+            adhoc_section.contains(
+                "| `from-team` | From Team | `0` | `unlimited` | Off (libs-contributors) |"
+            )
+        );
+        assert!(!adhoc_section.contains("Not in adhoc group"));
+
+        // Team section: off-rotation total rank order (global < team < not in adhoc) despite PR counts 1, 3, 2.
+        let team_members = vec![
+            stats_member("frank", "Frank", Some(10), Some("libs")),
+            stats_member("grace", "Grace", Some(11), Some("libs")),
+            stats_member("heidi", "Heidi", Some(12), Some("libs")),
+        ];
+        let adhoc_usernames = HashSet::from(["frank".to_string(), "heidi".to_string()]);
+        let team_section = format_stats_section(
+            "`libs` team stats for the `rust-lang/rust` repository:",
+            &team_members,
+            &review_prefs,
+            "rust-lang/rust",
+            Some(&adhoc_usernames),
+            &workqueue,
+        );
+        assert!(
+            team_section.contains("| `grace` | Grace | `2` | `unlimited` | Not in adhoc group |")
+        );
+        let frank_pos = team_section.find("| `frank` |").unwrap();
+        let heidi_pos = team_section.find("| `heidi` |").unwrap();
+        let grace_pos = team_section.find("| `grace` |").unwrap();
+        assert!(frank_pos < heidi_pos && heidi_pos < grace_pos);
     }
 }

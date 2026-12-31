@@ -13,7 +13,7 @@ use std::sync::Arc;
 use tracing as log;
 use url::Url;
 
-mod assign;
+pub(crate) mod assign;
 mod autocomment;
 mod autolabel;
 mod backport;

@@ -41,9 +41,9 @@ pub enum ChatCommand {
         #[arg(long = "org", default_value_t = get_default_org())]
         organization: String,
     },
-    /// Shows review queue statistics of members of the given Rust team.
+    /// Shows review queue statistics of members of the given Rust team or adhoc group.
     TeamStats {
-        /// Name of the team to query.
+        /// Name of the team or adhoc group to query.
         name: String,
         /// Repository that is specifically being queried.
         /// Defaults to `rust` (if you do not specify an org, it will be filled to `rust-lang/`).
