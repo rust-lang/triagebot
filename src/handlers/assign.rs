@@ -390,7 +390,7 @@ pub(super) async fn handle_input(
                 }
             };
             if let Some(assignee_text) = assignee_text {
-                let mut welcome = messages::new_user_welcome_message(&assignee_text);
+                let mut welcome = messages::new_user_welcome_message(&assignee_text, from_comment);
                 add_contribution_urls(
                     &mut welcome,
                     config.contributing_url.as_deref(),

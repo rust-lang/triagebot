@@ -5,10 +5,15 @@
 
 use crate::github::IssueRepository;
 
-pub fn new_user_welcome_message(reviewer: &str) -> String {
+pub fn new_user_welcome_message(reviewer: &str, from_comment: bool) -> String {
+    let assigned_by = if from_comment {
+        format!("{reviewer} has been assigned")
+    } else {
+        format!("The Rust Project has assigned {reviewer}")
+    };
     format!(
         "Thanks for the pull request, and welcome! \
-The Rust Project has assigned {reviewer} to review your changes, you should hear from them (or someone else) \
+{assigned_by} to review your changes, you should hear from them (or someone else) \
 within the next two weeks."
     )
 }
