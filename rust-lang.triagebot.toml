@@ -7,9 +7,6 @@
 # the changes that happened since the review
 # Documentation at: https://forge.rust-lang.org/triagebot/review-changes-since.html
 [review-changes-since]
-excluded-repos = [
-  "rust-lang/team", # no write permissions
-]
 
 # Adds a comment linking to triagebot range-diff viewer when a PR is rebased
 # onto a different base commit
@@ -19,45 +16,27 @@ excluded-repos = [
 # Enable issue transfers within the org
 # Documentation at: https://forge.rust-lang.org/triagebot/transfer.html
 [transfer]
-excluded-repos = [
-  "rust-lang/team", # no write permissions
-]
 
 # Enable manual assignments in PRs using `r? name`
 # Documentation at: https://forge.rust-lang.org/triagebot/pr-assignment.html
 [assign]
 warn_non_default_branch = true
-excluded-repos = [
-  "rust-lang/team", # no write permissions
-]
 
 # Enable `@rustbot note` functionality
 # Documentation at: https://forge.rust-lang.org/triagebot/note.html
 [note]
-excluded-repos = [
-  "rust-lang/team", # no write permissions
-]
 
 # Allow members to formally register concerns (`@rustbot concern my concern`)
 # Documentation at: https://forge.rust-lang.org/triagebot/concern.html
 [concern]
-excluded-repos = [
-  "rust-lang/team", # no write permissions
-]
 
 # Allow mods/members to lock/unlock an issue or PR (`@rustbot lock`)
 # Documentation at: https://forge.rust-lang.org/triagebot/lock.html
 [lock]
-excluded-repos = [
-  "rust-lang/team", # no write permissions
-]
 
 # Allow mods/members to close an issue or PR (`@rustbot close`)
 # Documentation at: https://forge.rust-lang.org/triagebot/close.html
 [close]
-excluded-repos = [
-  "rust-lang/team", # no write permissions
-]
 
 # Enable merge conflicts notifications in PRs
 # Documentation at: https://forge.rust-lang.org/triagebot/merge-conflicts.html
