@@ -52,6 +52,13 @@ excluded-repos = [
   "rust-lang/team", # no write permissions
 ]
 
+# Allow mods/members to close an issue or PR (`@rustbot close`)
+# Documentation at: https://forge.rust-lang.org/triagebot/close.html
+[close]
+excluded-repos = [
+  "rust-lang/team", # no write permissions
+]
+
 # Enable merge conflicts notifications in PRs
 # Documentation at: https://forge.rust-lang.org/triagebot/merge-conflicts.html
 [merge-conflicts]
