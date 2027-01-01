@@ -12,9 +12,12 @@ use tracing::debug;
 
 pub(crate) mod event;
 
-use crate::github::PullRequestDetails;
+use crate::db::issue_data::IssueData;
+use crate::github::{PullRequestDetails, ReportedContentClassifiers};
 use crate::handlers::HandlerError;
-use crate::interactions::ErrorComment;
+use crate::interactions::{
+    COMMAND_ERRORS_KEY, CommandError, CommandErrorSource, CommandErrorState, ErrorComment,
+};
 use event::*;
 
 /// The name of a webhook event.
@@ -299,18 +302,84 @@ async fn process_payload(
             }
         }
     }
-    if !message.is_empty() {
-        log::info!("user error: {}", message);
-        if let Some(issue) = event.issue() {
-            let cmnt = ErrorComment::new(issue, message);
-            cmnt.post(&ctx.github).await?;
-        }
-    }
+    handle_error_messages(ctx, &event, &message)
+        .await
+        .context("failed to send the error messages")?;
     if other_error {
         Err(anyhow::anyhow!("handling failed, error logged"))
     } else {
         Ok(true)
     }
+}
+
+async fn handle_error_messages(
+    ctx: &crate::handlers::Context,
+    event: &Event,
+    message: &str,
+) -> anyhow::Result<()> {
+    if !message.is_empty() {
+        log::info!("user error: {}", message);
+    }
+    let Some(issue) = event.issue() else {
+        return Ok(());
+    };
+
+    let source = match event {
+        Event::IssueComment(e) => match e.action {
+            IssueCommentAction::Created
+            | IssueCommentAction::Edited
+            | IssueCommentAction::Deleted => Some(CommandErrorSource::Comment(e.comment.id)),
+            _ => None,
+        },
+        Event::Issue(e) => match e.action {
+            IssuesAction::Opened | IssuesAction::Edited => Some(CommandErrorSource::IssueBody),
+            _ => None,
+        },
+        Event::Push(_) | Event::Create(_) => None,
+    };
+
+    let is_deleted_comment = matches!(
+        event,
+        Event::IssueComment(e) if matches!(e.action, IssueCommentAction::Deleted)
+    );
+
+    if (event.has_comment_changed() || is_deleted_comment || !message.is_empty())
+        && let Some(source) = source
+    {
+        let mut db = ctx.db.get().await;
+        let mut state: IssueData<'_, CommandErrorState> =
+            IssueData::load(&mut db, issue, COMMAND_ERRORS_KEY).await?;
+
+        if let Some(previous) = state.data.find(source).cloned()
+            && previous.message() != message
+        {
+            issue
+                .hide_comment(
+                    &ctx.github,
+                    previous.error_comment_node_id(),
+                    ReportedContentClassifiers::Resolved,
+                )
+                .await?;
+            state.data.remove(source);
+        }
+
+        // checks if the message was hidden or not and posts the new
+        // error message
+        if !message.is_empty() && state.data.find(source).is_none() {
+            let comment = ErrorComment::new(issue, message).post(&ctx.github).await?;
+            state.data.push(CommandError::new(
+                source,
+                message.to_string(),
+                comment.node_id,
+            ));
+        }
+
+        state.save().await?;
+    } else if !message.is_empty() {
+        ErrorComment::new(issue, message).post(&ctx.github).await?;
+    }
+
+    Ok(())
 }
 
 #[derive(Debug)]
