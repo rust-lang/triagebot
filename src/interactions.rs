@@ -46,27 +46,23 @@ impl<'a> ErrorComment<'a> {
 
 pub const COMMAND_ERRORS_KEY: &str = "command-errors";
 
-/// Contains all the Command Errors done throughout in the same issue
-#[derive(Default, Serialize, Deserialize, Clone, PartialEq, Debug)]
-pub struct CommandErrorState {
-    errors: Vec<CommandError>,
+#[derive(Serialize, Deserialize, Clone, Copy, PartialEq, Eq, Debug)]
+pub enum CommandErrorSource {
+    IssueBody,
+    Comment(u64),
 }
 
 #[derive(Serialize, Deserialize, Clone, PartialEq, Debug)]
 pub struct CommandError {
-    source_comment_id: Option<u64>,
+    source: CommandErrorSource,
     message: String,
     error_comment_node_id: String,
 }
 
 impl CommandError {
-    pub fn new(
-        source_comment_id: Option<u64>,
-        message: String,
-        error_comment_node_id: String,
-    ) -> Self {
+    pub fn new(source: CommandErrorSource, message: String, error_comment_node_id: String) -> Self {
         Self {
-            source_comment_id,
+            source,
             message,
             error_comment_node_id,
         }
@@ -81,22 +77,26 @@ impl CommandError {
     }
 }
 
+/// Contains all the Command Errors done throughout in the same issue
+#[derive(Default, Serialize, Deserialize, Clone, PartialEq, Debug)]
+pub struct CommandErrorState {
+    errors: Vec<CommandError>,
+}
+
 impl CommandErrorState {
     pub fn push(&mut self, error: CommandError) {
         self.errors.push(error);
     }
 
-    pub fn find(&self, source_comment_id: Option<u64>) -> Option<&CommandError> {
-        self.errors
-            .iter()
-            .find(|error| error.source_comment_id == source_comment_id)
+    pub fn find(&self, source: CommandErrorSource) -> Option<&CommandError> {
+        self.errors.iter().find(|error| error.source == source)
     }
 
-    pub fn remove(&mut self, source_comment_id: Option<u64>) -> Option<CommandError> {
+    pub fn remove(&mut self, source: CommandErrorSource) -> Option<CommandError> {
         let index = self
             .errors
             .iter()
-            .position(|error| error.source_comment_id == source_comment_id)?;
+            .position(|error| error.source == source)?;
         Some(self.errors.remove(index))
     }
 }
